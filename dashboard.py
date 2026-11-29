@@ -5,6 +5,7 @@ import sqlite3
 import logging
 import subprocess
 
+import requests
 from flask import Flask, render_template_string, request, redirect, url_for
 
 from formatting import fmt_price
@@ -143,26 +144,70 @@ form.inline{margin:0}
 </body></html>"""
 
 
-_feed = None
-
-
 def _load_config():
     with open(CONFIG_PATH, encoding="utf-8") as f:
         return json.load(f)
 
 
-def _get_feed():
-    """Lazily create a single DataFeed instance (Binance / KuCoin / yfinance). Returns None on failure."""
-    global _feed
-    if _feed is not None:
-        return _feed or None
+# --- Lightweight live-price fetchers (no ccxt / pandas / yfinance in the web app) ---
+
+def _binance_price(symbol: str):
+    """Binance public ticker (BTC/USDT -> BTCUSDT). Lightweight REST, short timeout."""
     try:
-        from data_feed import DataFeed
-        _feed = DataFeed(_load_config())
-    except Exception as e:
-        logger.warning(f"DataFeed baslatilamadi: {e}")
-        _feed = False
-    return _feed or None
+        r = requests.get(
+            "https://data-api.binance.vision/api/v3/ticker/price",
+            params={"symbol": symbol.replace("/", "")}, timeout=4,
+        )
+        if r.ok:
+            return float(r.json()["price"])
+    except Exception:
+        pass
+    return None
+
+
+def _kucoin_price(symbol: str):
+    """KuCoin level1 ticker (BTC/USDT -> BTC-USDT). Lightweight REST, short timeout."""
+    try:
+        r = requests.get(
+            "https://api.kucoin.com/api/v1/market/orderbook/level1",
+            params={"symbol": symbol.replace("/", "-")}, timeout=4,
+        )
+        if r.ok:
+            p = (r.json().get("data") or {}).get("price")
+            if p is not None:
+                return float(p)
+    except Exception:
+        pass
+    return None
+
+
+def _yahoo_price(symbol: str):
+    """Yahoo Finance chart API for BIST symbols (THYAO.IS). Lightweight REST."""
+    try:
+        r = requests.get(
+            f"https://query1.finance.yahoo.com/v8/finance/chart/{symbol}",
+            params={"interval": "1m", "range": "1d"},
+            headers={"User-Agent": "Mozilla/5.0"}, timeout=5,
+        )
+        if r.ok:
+            result = r.json()["chart"]["result"][0]
+            closes = [c for c in (result["indicators"]["quote"][0].get("close") or [])
+                      if c is not None]
+            if closes:
+                return float(closes[-1])
+    except Exception:
+        pass
+    return None
+
+
+def _get_live_price(market: str, symbol: str):
+    """Latest price via light REST: Binance -> KuCoin for crypto, Yahoo for BIST."""
+    m = (market or "").upper()
+    if m == "CRYPTO":
+        return _binance_price(symbol) or _kucoin_price(symbol)
+    if m == "BIST":
+        return _yahoo_price(symbol)
+    return None
 
 
 def _get_portfolio():
@@ -178,18 +223,16 @@ def _build_positions(rows, currencies):
 
     Falls back to the entry price if a live quote cannot be fetched.
     """
-    feed = _get_feed()
     result = []
     for p in rows:
         entry = float(p["entry_price"] or 0)
         qty = float(p["quantity"] or 0)
 
         current = None
-        if feed is not None:
-            try:
-                current = feed.get_latest_price(p["market"], p["symbol"])
-            except Exception:
-                current = None
+        try:
+            current = _get_live_price(p["market"], p["symbol"])
+        except Exception:
+            current = None
         if current is None or current <= 0:
             current = entry
 
@@ -217,8 +260,10 @@ def _build_positions(rows, currencies):
 def _send_manual_sell_tg(cfg, trade, price):
     """Send a dedicated 🔴 MANUEL SATIŞ notification to Telegram."""
     tg = cfg.get("telegram", {})
-    token = tg.get("fallback_token")
-    chat = tg.get("fallback_chat_id")
+    token = (os.environ.get("TELEGRAM_TOKEN")
+             or os.environ.get("TELEGRAM_BOT_TOKEN")
+             or tg.get("fallback_token"))
+    chat = os.environ.get("TELEGRAM_CHAT_ID") or tg.get("fallback_chat_id")
     if not token or not chat:
         return
     currency = {"BIST": "TRY", "CRYPTO": "USDT"}.get(trade.market, "")
@@ -320,12 +365,10 @@ def close_position():
 
     # Live market price (fallback to entry price on failure)
     price = None
-    feed = _get_feed()
-    if feed is not None:
-        try:
-            price = feed.get_latest_price(market, symbol)
-        except Exception:
-            price = None
+    try:
+        price = _get_live_price(market, symbol)
+    except Exception:
+        price = None
     if price is None or price <= 0:
         pos = pm.get_position(market, symbol)
         price = float(pos.entry_price) if pos else None

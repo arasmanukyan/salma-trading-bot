@@ -1,7 +1,7 @@
 ﻿import json, pathlib
 
 # 1. live_runner.py olustur (Tum BIST + Tum Binance USDT + Saatlik Tarama + Telegram Komutlari)
-live_code = """import time, threading, logging, json, urllib.request, urllib.parse
+live_code = """import os, time, threading, logging, json, urllib.request, urllib.parse
 from datetime import datetime
 import ccxt, yfinance as yf, pandas as pd
 from bot import TradingBot
@@ -53,8 +53,11 @@ class LiveEngine:
     def __init__(self):
         self.cfg = json.load(open("config.json", encoding="utf-8"))
         self.bot = TradingBot("config.json")
-        self.token = self.cfg.get("telegram", {}).get("fallback_token", "")
-        self.chat_id = str(self.cfg.get("telegram", {}).get("fallback_chat_id", ""))
+        self.token = (os.environ.get("TELEGRAM_TOKEN")
+                      or os.environ.get("TELEGRAM_BOT_TOKEN")
+                      or self.cfg.get("telegram", {}).get("fallback_token", ""))
+        self.chat_id = str(os.environ.get("TELEGRAM_CHAT_ID")
+                           or self.cfg.get("telegram", {}).get("fallback_chat_id", ""))
         self.last_update_id = 0
 
     def send_tg(self, text):

@@ -5,8 +5,9 @@ from formatting import fmt_price
 
 cfg_path = "config.json" if os.path.exists("config.json") else "config.template.json"
 cfg = json.load(open(cfg_path, encoding="utf-8"))
-if os.getenv("TELEGRAM_TOKEN"):
-    cfg.setdefault("telegram", {})["fallback_token"] = os.getenv("TELEGRAM_TOKEN")
+# Secrets are read from the environment by LiveEngine/PortfolioManager.
+# Never persist the bot token into config.json (it is committed to the repo).
+cfg.setdefault("telegram", {})["fallback_token"] = ""
 if os.getenv("TELEGRAM_CHAT_ID"):
     cfg.setdefault("telegram", {})["fallback_chat_id"] = os.getenv("TELEGRAM_CHAT_ID")
 json.dump(cfg, open("config.json", "w", encoding="utf-8"), indent=2)

@@ -6,6 +6,7 @@ Handles SQLite database, balance tracking, trade execution, and Telegram notific
 import sqlite3
 import json
 import logging
+import os
 from datetime import datetime
 from typing import Dict, List, Optional, Tuple
 from dataclasses import dataclass, asdict
@@ -101,6 +102,14 @@ class PortfolioManager:
             self.telegram_token = self.telegram_config.get('fallback_token', '')
         if not self.telegram_chat_id:
             self.telegram_chat_id = self.telegram_config.get('fallback_chat_id', '')
+
+        # Environment variables take precedence (secrets must never live in files)
+        env_token = os.environ.get("TELEGRAM_TOKEN") or os.environ.get("TELEGRAM_BOT_TOKEN")
+        if env_token:
+            self.telegram_token = env_token
+        env_chat = os.environ.get("TELEGRAM_CHAT_ID")
+        if env_chat:
+            self.telegram_chat_id = env_chat
 
         if self.telegram_token and self.telegram_chat_id:
             logger.info("Telegram notifications enabled")

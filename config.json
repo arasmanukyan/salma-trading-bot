@@ -142,7 +142,7 @@
     "telegram": {
         "enabled": true,
         "config_path": "C:\\Users\\Hp\\Desktop\\trader rehberi\\tcell_demo_bot.py",
-        "fallback_token": "9170060461:AAFAWxEILEvXiEFr6X658fa3T15XMWZCPB0",
+        "fallback_token": "",
         "fallback_chat_id": "1409291148"
     },
     "database": {
