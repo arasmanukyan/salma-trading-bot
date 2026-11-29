@@ -298,13 +298,17 @@ class LiveEngine:
         current_price = float(df.iloc[-1]["close"])  # Current forming candle
         atr = float(latest.get("atr", 0))
 
-        # Add to radar if TRF Long + SALMA Green
-        if int(latest.get("trf_long", 0)) == 1 and int(latest.get("salma_color", 0)) == 1:
-            self.radar_rows.append((
-                market, symbol, current_price, "YEŞL",
-                int(latest.get("trend_age", 0)),
-                datetime.now(timezone(timedelta(hours=3))).strftime("%H:%M:%S")
-            ))
+        # Record every scanned symbol for the radar (top-scored ones are persisted later).
+        score = self.calculate_signal_score(latest, prev, df)
+        trend_active = (int(latest.get("trf_long", 0)) == 1
+                        and int(latest.get("salma_color", 0)) == 1)
+        self.watch_rows.append({
+            "market": market,
+            "symbol": symbol,
+            "price": current_price,
+            "trend_active": trend_active,
+            "score": score,
+        })
 
         # --- MANAGE EXISTING POSITION ---
         if pm.has_position(market, symbol):
@@ -380,8 +384,7 @@ class LiveEngine:
             log.debug(f"{symbol} filtered out: {filter_msg}")
             return
 
-        # Calculate signal score
-        score = self.calculate_signal_score(latest, prev, df)
+        # Score already computed above (used for the radar as well)
 
         # Store candidate for ranking
         qty = self.calculate_position_size(market, current_price)
@@ -417,22 +420,25 @@ class LiveEngine:
 
     def scan_once(self):
         self.radar_rows = []
+        self.watch_rows = []
         self.candidates = []
         log.info("=== TAM PYASA TARAMASI BAŞLADI ===")
 
-        # 1. CRYPTO (7/24) — Binance Spot evreni
+        # 1. CRYPTO (7/24) — Binance Spot evreni (hacme göre en likit 60 parite)
         pm = self.bot.portfolio
         scanned = set()
         try:
-            cry_syms = self.bot.data_feed.fetch_binance_usdt_symbols(min_vol_usdt=1000000)
-            log.info(f"Binance Spot aktif USDT parite sayısı: {len(cry_syms)}")
+            cry_syms = self.bot.data_feed.fetch_binance_usdt_symbols(min_vol_usdt=0, top_n=60)
+            log.info(f"Binance Spot taranacak parite sayısı (top 60 by volume): {len(cry_syms)}")
+            batch = self.bot.data_feed.fetch_crypto_batch(cry_syms, limit=250)
             for sym in cry_syms:
                 scanned.add(sym)
                 try:
-                    df = self.bot.data_feed.fetch_crypto_data(sym)
+                    df = batch.get(sym)
                     if df is not None and len(df) >= 60:
                         self.check_stop_loss_and_signals("CRYPTO", sym, df)
-                except Exception:
+                except Exception as e:
+                    log.debug(f"{sym} taranamadi: {e}")
                     continue
         except Exception as e:
             log.error(f"Kripto tarama hatasi: {e}")
@@ -444,11 +450,12 @@ class LiveEngine:
                 if pos.symbol in scanned:
                     continue
                 try:
-                    df = self.bot.data_feed.fetch_crypto_data(pos.symbol)
+                    df = self.bot.data_feed.fetch_crypto_data(pos.symbol, limit=250)
                     if df is not None and len(df) >= 60:
                         log.info(f"{pos.symbol}: Binance listesinde yok, KuCoin fallback ile pozisyon kontrol ediliyor.")
                         self.check_stop_loss_and_signals("CRYPTO", pos.symbol, df)
-                except Exception:
+                except Exception as e:
+                    log.debug(f"{pos.symbol} fallback taranamadi: {e}")
                     continue
         except Exception as e:
             log.error(f"Acik pozisyon fallback kontrol hatasi: {e}")
@@ -463,7 +470,8 @@ class LiveEngine:
                         df = self.bot.data_feed.fetch_bist_data(sym)
                         if df is not None and len(df) >= 60:
                             self.check_stop_loss_and_signals("BIST", sym, df)
-                    except Exception:
+                    except Exception as e:
+                        log.debug(f"{sym} taranamadi: {e}")
                         continue
             except Exception as e:
                 log.error(f"BIST tarama hatasi: {e}")
@@ -495,8 +503,28 @@ class LiveEngine:
                         f"Kalan Kasa: {self.bot.portfolio.get_balance(market):,.2f}"
                     )
 
+        # --- Build the radar: top 10 Binance pairs by score (always populated) + BIST trend rows ---
+        cand_syms = {c["symbol"] for c in self.candidates}
+        now_str = datetime.now(timezone(timedelta(hours=3))).strftime("%H:%M:%S")
+
+        crypto_watch = sorted(
+            [w for w in self.watch_rows if w["market"] == "CRYPTO"],
+            key=lambda x: x["score"], reverse=True
+        )[:10]
+        bist_watch = sorted(
+            [w for w in self.watch_rows if w["market"] == "BIST" and w["trend_active"]],
+            key=lambda x: x["score"], reverse=True
+        )[:5]
+
+        radar_built = []
+        for w in crypto_watch + bist_watch:
+            status = "ALIM ADAYI" if w["symbol"] in cand_syms else "İZLEMEDE"
+            radar_built.append((w["market"], w["symbol"], w["price"], status,
+                                int(w["score"]), now_str))
+
+        self.radar_rows = radar_built
         self.save_radar(self.radar_rows[:15])
-        log.info(f"=== TARAMA TAMAMLANDI (Radarda {len(self.radar_rows)} aktif trend adayı, {len(self.candidates)} skorlanmış aday) ===")
+        log.info(f"=== TARAMA TAMAMLANDI (Radar {len(self.radar_rows)} kayit, {len(self.candidates)} alim adayi) ===")
 
     def run_forever(self):
         threading.Thread(target=self.telegram_listener, daemon=True).start()

@@ -125,20 +125,20 @@ form.inline{margin:0}
 {% else %}<tr><td class="td-empty" colspan="6" style="color:#8b949e">Henüz tamamlanan işlem kaydı yok.</td></tr>{% endfor %}
 </tbody>
 </table>
-<h2>Canlı Trend Radarı (TRF Long + SALMA Yeşil Adaylar)</h2>
+<h2>Canlı Trend Radarı (ALIM ADAYI / İZLEMEDE)</h2>
 <table class="responsive">
-<thead><tr><th>Piyasa</th><th>Sembol</th><th>Son Fiyat</th><th>SALMA</th><th>TRF</th><th>Tarama Saati</th></tr></thead>
+<thead><tr><th>Piyasa</th><th>Sembol</th><th>Son Fiyat</th><th>Durum</th><th>Skor</th><th>Tarama Saati</th></tr></thead>
 <tbody>
 {% for r in radar %}
 <tr>
   <td data-label="Piyasa">{{ r[0] }}</td>
   <td data-label="Sembol"><b>{{ r[1] }}</b></td>
   <td data-label="Son Fiyat">{{ r[2]|fmt_price }}</td>
-  <td data-label="SALMA" class="pos">{{ r[3] }}</td>
-  <td data-label="TRF" class="pos">LONG</td>
+  <td data-label="Durum" class="{{ 'pos' if r[3] and 'ALIM' in r[3] else '' }}">{{ r[3] }}</td>
+  <td data-label="Skor">{{ r[4] }}</td>
   <td data-label="Tarama Saati">{{ r[5] }}</td>
 </tr>
-{% else %}<tr><td class="td-empty" colspan="6" style="color:#8b949e">Bir sonraki taramada aktif yükseliş trendindeki hisseler/coinler burada listelenecek.</td></tr>{% endfor %}
+{% else %}<tr><td class="td-empty" colspan="6" style="color:#8b949e">Bir sonraki taramada en yüksek skorlu pariteler burada listelenecek.</td></tr>{% endfor %}
 </tbody>
 </table>
 </body></html>"""

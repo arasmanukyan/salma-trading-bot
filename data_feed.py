@@ -13,6 +13,9 @@ import yfinance as yf
 import ccxt
 import pandas as pd
 import numpy as np
+import concurrent.futures
+import threading
+import requests
 from typing import List, Dict, Optional, Tuple
 from datetime import datetime, timedelta
 import pytz
@@ -21,6 +24,20 @@ import logging
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
+
+# Per-thread HTTP session with keep-alive (reuses TLS connections across symbols).
+_http_local = threading.local()
+
+
+def _get_session() -> "requests.Session":
+    s = getattr(_http_local, "session", None)
+    if s is None:
+        s = requests.Session()
+        adapter = requests.adapters.HTTPAdapter(pool_connections=4, pool_maxsize=16, max_retries=0)
+        s.mount("https://", adapter)
+        s.mount("http://", adapter)
+        _http_local.session = s
+    return s
 
 # Public Binance market-data mirror (works from region-restricted IPs).
 DATA_API_VISION = "https://data-api.binance.vision/api/v3"
@@ -57,9 +74,14 @@ def is_binance_region_block(exc: Exception) -> bool:
 
 
 def filter_binance_usdt_spot(markets: dict, tickers: dict,
-                             min_vol_usdt: float = 1_000_000) -> List[str]:
-    """Filter Binance markets to active spot /USDT pairs by quote volume."""
-    syms = []
+                             min_vol_usdt: float = 0,
+                             top_n: int = None) -> List[str]:
+    """Filter Binance markets to active spot /USDT pairs.
+
+    When ``top_n`` is given, returns the ``top_n`` pairs with the highest 24h
+    quote volume (liquidity), otherwise the pairs sorted alphabetically.
+    """
+    rows = []
     for sym, m in markets.items():
         if not m.get("active") or not m.get("spot"):
             continue
@@ -70,9 +92,14 @@ def filter_binance_usdt_spot(markets: dict, tickers: dict,
         if any(w in sym for w in LEVERAGED_SUBSTRINGS):
             continue
         qv = (tickers.get(sym, {}) or {}).get("quoteVolume") or 0
-        if qv >= min_vol_usdt:
-            syms.append(sym)
-    return sorted(set(syms))
+        if qv < min_vol_usdt:
+            continue
+        rows.append((sym, qv))
+
+    if top_n:
+        rows.sort(key=lambda x: x[1], reverse=True)
+        return [s for s, _ in rows[:top_n]]
+    return sorted(s for s, _ in rows)
 
 
 class DataFeed:
@@ -121,15 +148,19 @@ class DataFeed:
     def fetch_binance_tickers(self):
         return self._binance_retry(lambda ex: ex.fetch_tickers())
 
-    def fetch_binance_usdt_symbols(self, min_vol_usdt: float = 1_000_000) -> List[str]:
-        """Active Binance Spot /USDT pairs (excluding stablecoins & leveraged tokens)."""
+    def fetch_binance_usdt_symbols(self, min_vol_usdt: float = 0,
+                                   top_n: int = None) -> List[str]:
+        """Active Binance Spot /USDT pairs (excluding stablecoins & leveraged tokens).
+
+        With ``top_n`` set, returns the most liquid ``top_n`` pairs by 24h volume.
+        """
         try:
             markets = self.load_binance_markets()
             tickers = self.fetch_binance_tickers()
         except Exception as e:
             logger.error(f"Binance sembol listesi alinamadi: {e}")
             return []
-        return filter_binance_usdt_spot(markets, tickers, min_vol_usdt)
+        return filter_binance_usdt_spot(markets, tickers, min_vol_usdt, top_n)
 
     # ------------------------------------------------------------------ #
     # Lookback
@@ -197,18 +228,40 @@ class DataFeed:
     # ------------------------------------------------------------------ #
     # Crypto
     # ------------------------------------------------------------------ #
-    def _fetch_ohlcv(self, exchange, symbol: str) -> pd.DataFrame:
-        """Fetch full OHLCV history from a given ccxt exchange."""
+    def _ohlcv_to_df(self, all_ohlcv, timezone) -> pd.DataFrame:
+        if not all_ohlcv:
+            return pd.DataFrame()
+        df = pd.DataFrame(all_ohlcv, columns=['timestamp', 'open', 'high', 'low', 'close', 'volume'])
+        df['timestamp'] = pd.to_datetime(df['timestamp'], unit='ms', utc=True)
+        df = df.set_index('timestamp')
+        df = df.tz_convert(timezone)
+        # Remove duplicates and sort
+        df = df[~df.index.duplicated(keep='last')].sort_index()
+        return df
+
+    def _fetch_ohlcv(self, exchange, symbol: str, limit: int = None) -> pd.DataFrame:
+        """Fetch OHLCV from a ccxt exchange.
+
+        - If ``limit`` is given: a single light request returns the most recent
+          ``limit`` candles (used by the hourly scan for fast indicator calc).
+        - Otherwise: the full lookback window is paged in (backtest/analyze).
+        """
         tf_map = {'1h': '1h', '4h': '4h', '1d': '1d', '15m': '15m', '5m': '5m'}
         ccxt_tf = tf_map.get(self.timeframe, '1h')
 
+        # Light path — most recent N candles only
+        if limit:
+            ohlcv = exchange.fetch_ohlcv(symbol, ccxt_tf, limit=int(limit))
+            return self._ohlcv_to_df(ohlcv, self.timezone)
+
+        # Full history path
         since = int((datetime.now(self.timezone) - timedelta(days=self.lookback_days)).timestamp() * 1000)
 
         all_ohlcv = []
-        limit = 1000  # Binance max limit per request
+        page = 1000  # Binance max limit per request
 
         while True:
-            ohlcv = exchange.fetch_ohlcv(symbol, ccxt_tf, since=since, limit=limit)
+            ohlcv = exchange.fetch_ohlcv(symbol, ccxt_tf, since=since, limit=page)
             if not ohlcv:
                 break
 
@@ -219,27 +272,20 @@ class DataFeed:
             time.sleep(exchange.rateLimit / 1000)
 
             # Break if we got less than limit (end of data)
-            if len(ohlcv) < limit:
+            if len(ohlcv) < page:
                 break
 
-        if not all_ohlcv:
-            return pd.DataFrame()
+        return self._ohlcv_to_df(all_ohlcv, self.timezone)
 
-        df = pd.DataFrame(all_ohlcv, columns=['timestamp', 'open', 'high', 'low', 'close', 'volume'])
-        df['timestamp'] = pd.to_datetime(df['timestamp'], unit='ms', utc=True)
-        df = df.set_index('timestamp')
-        df = df.tz_convert(self.timezone)
+    def _fetch_binance_ohlcv(self, symbol: str, limit: int = None) -> pd.DataFrame:
+        return self._binance_retry(lambda ex: self._fetch_ohlcv(ex, symbol, limit))
 
-        # Remove duplicates and sort
-        df = df[~df.index.duplicated(keep='last')].sort_index()
-        return df
-
-    def _fetch_binance_ohlcv(self, symbol: str) -> pd.DataFrame:
-        return self._binance_retry(lambda ex: self._fetch_ohlcv(ex, symbol))
-
-    def fetch_crypto_data(self, symbol: str) -> pd.DataFrame:
+    def fetch_crypto_data(self, symbol: str, limit: int = None) -> pd.DataFrame:
         """
         Fetch Crypto OHLCV — Binance Spot primary, KuCoin fallback.
+
+        ``limit`` (optional): fetch only the most recent N candles in a single
+        light request (fast scan). Without it, the full lookback window is used.
 
         The KuCoin fallback keeps tracking open positions whose pair is not
         listed on Binance (e.g. STAY/USDT). New-buy screening still uses only
@@ -254,7 +300,7 @@ class DataFeed:
         logger.info(f"Fetching Crypto data for {symbol} (Binance primary)")
 
         try:
-            df = self._fetch_binance_ohlcv(symbol)
+            df = self._fetch_binance_ohlcv(symbol, limit)
             if df is not None and not df.empty:
                 logger.info(f"Fetched {len(df)} candles for {symbol} (Binance)")
                 return df
@@ -263,7 +309,7 @@ class DataFeed:
 
         # Fallback: KuCoin (symbols not listed on Binance, e.g. STAY/USDT)
         try:
-            df = self._fetch_ohlcv(self.kucoin, symbol)
+            df = self._fetch_ohlcv(self.kucoin, symbol, limit)
             if df is not None and not df.empty:
                 logger.info(f"Fetched {len(df)} candles for {symbol} (KuCoin fallback)")
                 return df
@@ -272,6 +318,74 @@ class DataFeed:
 
         logger.warning(f"No crypto data returned for {symbol}")
         return pd.DataFrame()
+
+    # ------------------------------------------------------------------ #
+    # Fast concurrent batch fetch (light REST) for the hourly scan
+    # ------------------------------------------------------------------ #
+    def _binance_klines_rest(self, symbol: str, limit: int) -> pd.DataFrame:
+        """Fetch the most recent `limit` klines from the Binance public mirror."""
+        try:
+            r = _get_session().get(
+                f"{DATA_API_VISION}/klines",
+                params={"symbol": symbol.replace("/", ""),
+                        "interval": self.timeframe, "limit": int(limit)},
+                timeout=8,
+            )
+            if r.ok:
+                data = r.json()
+                if isinstance(data, list) and data:
+                    ohlcv = [[int(k[0]), float(k[1]), float(k[2]), float(k[3]),
+                              float(k[4]), float(k[5])] for k in data]
+                    return self._ohlcv_to_df(ohlcv, self.timezone)
+        except Exception:
+            pass
+        return pd.DataFrame()
+
+    def _kucoin_klines_rest(self, symbol: str, limit: int) -> pd.DataFrame:
+        """KuCoin public candles fallback (newest-first response, normalised)."""
+        try:
+            tf_map = {'1h': '1hour', '4h': '4hour', '1d': '1day',
+                      '15m': '15min', '5m': '5min'}
+            r = _get_session().get(
+                "https://api.kucoin.com/api/v1/market/candles",
+                params={"type": tf_map.get(self.timeframe, '1hour'),
+                        "symbol": symbol.replace("/", "-")},
+                timeout=8,
+            )
+            if r.ok:
+                data = (r.json().get("data") or [])
+                if data:
+                    rows = []
+                    for k in data[:int(limit)]:
+                        # KuCoin: [time, open, close, high, low, volume, turnover]
+                        rows.append([int(float(k[0])) * 1000,
+                                     float(k[1]), float(k[3]), float(k[4]),
+                                     float(k[2]), float(k[5])])
+                    rows.sort(key=lambda x: x[0])
+                    return self._ohlcv_to_df(rows, self.timezone)
+        except Exception:
+            pass
+        return pd.DataFrame()
+
+    def fetch_crypto_batch(self, symbols: List[str], limit: int = 250,
+                           max_workers: int = 20) -> Dict[str, pd.DataFrame]:
+        """Concurrently fetch the most recent `limit` candles for many symbols.
+
+        Uses light REST (Binance mirror primary, KuCoin fallback). This keeps the
+        hourly scan fast (no ccxt paging, no 60-day history).
+        """
+        def work(sym: str):
+            df = self._binance_klines_rest(sym, limit)
+            if df is None or df.empty:
+                df = self._kucoin_klines_rest(sym, limit)
+            return sym, df
+
+        results = {}
+        with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as pool:
+            for sym, df in pool.map(work, symbols):
+                if df is not None and not df.empty:
+                    results[sym] = df
+        return results
 
     # ------------------------------------------------------------------ #
     # Generic dispatch / latest price

@@ -135,23 +135,24 @@ def salma_v3(
 
     salma_line = rma1.copy()
 
-    # Determine color based on SALMA slope
-    salma_color = pd.Series(0, index=close.index, dtype=int)
-    for i in range(1, len(close)):
-        if pd.isna(salma_line.iloc[i]) or pd.isna(salma_line.iloc[i-1]):
-            salma_color.iloc[i] = 0
-            continue
-        diff = salma_line.iloc[i] - salma_line.iloc[i-1]
-        if diff > 0:
-            salma_color.iloc[i] = 1
-        elif diff < 0:
-            salma_color.iloc[i] = -1
+    # Determine color based on SALMA slope (NumPy loop)
+    vals = salma_line.to_numpy(dtype=float)
+    n = len(vals)
+    colors = np.zeros(n, dtype=int)
+    for i in range(1, n):
+        a, b = vals[i], vals[i - 1]
+        if np.isnan(a) or np.isnan(b):
+            colors[i] = 0
+        elif a > b:
+            colors[i] = 1
+        elif a < b:
+            colors[i] = -1
         else:
-            salma_color.iloc[i] = salma_color.iloc[i-1]
+            colors[i] = colors[i - 1]
+    if n > 1:
+        colors[0] = 1 if vals[1] > vals[0] else -1
 
-    # Fill initial values
-    salma_color.iloc[0] = 1 if salma_line.iloc[1] > salma_line.iloc[0] else -1
-
+    salma_color = pd.Series(colors, index=close.index, dtype=int)
     return salma_line, salma_color
 
 
@@ -180,66 +181,67 @@ def twin_range_filter(
     """
     # Calculate True Range for both periods
     high_low = close.rolling(2).max() - close.rolling(2).min()
+    close_np = close.to_numpy(dtype=float)
+    n = len(close_np)
 
     # Fast filter
-    fast_atr = high_low.rolling(fast_period).mean()
-    fast_range_val = fast_atr * fast_range
+    fast_range_val = (high_low.rolling(fast_period).mean() * fast_range).to_numpy()
+    trf_fast = np.empty(n, dtype=float)
+    trf_fast[0] = close_np[0]
+    fast_dir = np.zeros(n, dtype=int)
+    fast_dir[0] = 1
 
-    trf_fast = pd.Series(index=close.index, dtype=float)
-    trf_fast.iloc[0] = close.iloc[0]
-    fast_dir = pd.Series(0, index=close.index, dtype=int)
-    fast_dir.iloc[0] = 1
-
-    for i in range(1, len(close)):
-        prev_fast = trf_fast.iloc[i-1]
-        curr_close = close.iloc[i]
-        range_val = fast_range_val.iloc[i] if not pd.isna(fast_range_val.iloc[i]) else 0
+    for i in range(1, n):
+        prev_fast = trf_fast[i - 1]
+        curr_close = close_np[i]
+        range_val = fast_range_val[i]
+        if np.isnan(range_val):
+            range_val = 0.0
 
         if curr_close > prev_fast + range_val:
-            trf_fast.iloc[i] = curr_close - range_val
-            fast_dir.iloc[i] = 1
+            trf_fast[i] = curr_close - range_val
+            fast_dir[i] = 1
         elif curr_close < prev_fast - range_val:
-            trf_fast.iloc[i] = curr_close + range_val
-            fast_dir.iloc[i] = -1
+            trf_fast[i] = curr_close + range_val
+            fast_dir[i] = -1
         else:
-            trf_fast.iloc[i] = prev_fast
-            fast_dir.iloc[i] = fast_dir.iloc[i-1]
+            trf_fast[i] = prev_fast
+            fast_dir[i] = fast_dir[i - 1]
 
     # Slow filter
-    slow_atr = high_low.rolling(slow_period).mean()
-    slow_range_val = slow_atr * slow_range
+    slow_range_val = (high_low.rolling(slow_period).mean() * slow_range).to_numpy()
+    trf_slow = np.empty(n, dtype=float)
+    trf_slow[0] = close_np[0]
+    slow_dir = np.zeros(n, dtype=int)
+    slow_dir[0] = 1
 
-    trf_slow = pd.Series(index=close.index, dtype=float)
-    trf_slow.iloc[0] = close.iloc[0]
-    slow_dir = pd.Series(0, index=close.index, dtype=int)
-    slow_dir.iloc[0] = 1
-
-    for i in range(1, len(close)):
-        prev_slow = trf_slow.iloc[i-1]
-        curr_close = close.iloc[i]
-        range_val = slow_range_val.iloc[i] if not pd.isna(slow_range_val.iloc[i]) else 0
+    for i in range(1, n):
+        prev_slow = trf_slow[i - 1]
+        curr_close = close_np[i]
+        range_val = slow_range_val[i]
+        if np.isnan(range_val):
+            range_val = 0.0
 
         if curr_close > prev_slow + range_val:
-            trf_slow.iloc[i] = curr_close - range_val
-            slow_dir.iloc[i] = 1
+            trf_slow[i] = curr_close - range_val
+            slow_dir[i] = 1
         elif curr_close < prev_slow - range_val:
-            trf_slow.iloc[i] = curr_close + range_val
-            slow_dir.iloc[i] = -1
+            trf_slow[i] = curr_close + range_val
+            slow_dir[i] = -1
         else:
-            trf_slow.iloc[i] = prev_slow
-            slow_dir.iloc[i] = slow_dir.iloc[i-1]
+            trf_slow[i] = prev_slow
+            slow_dir[i] = slow_dir[i - 1]
 
-    # Generate signals: Long when both fast and slow are bullish
-    trf_signal = pd.Series(0, index=close.index, dtype=int)
-    for i in range(len(close)):
-        if fast_dir.iloc[i] == 1 and slow_dir.iloc[i] == 1:
-            trf_signal.iloc[i] = 1  # Long
-        elif fast_dir.iloc[i] == -1 and slow_dir.iloc[i] == -1:
-            trf_signal.iloc[i] = -1  # Short
-        else:
-            trf_signal.iloc[i] = 0  # Neutral
+    # Generate signals: Long when both fast and slow are bullish (vectorised)
+    trf_signal = np.where(
+        (fast_dir == 1) & (slow_dir == 1), 1,
+        np.where((fast_dir == -1) & (slow_dir == -1), -1, 0),
+    )
 
-    return trf_fast, trf_slow, trf_signal
+    idx = close.index
+    return (pd.Series(trf_fast, index=idx),
+            pd.Series(trf_slow, index=idx),
+            pd.Series(trf_signal, index=idx, dtype=int))
 
 
 def calculate_trend_age(salma_color: pd.Series, trf_long: pd.Series) -> pd.Series:
@@ -253,23 +255,15 @@ def calculate_trend_age(salma_color: pd.Series, trf_long: pd.Series) -> pd.Serie
     Returns:
     - trend_age: Number of bars since trend conditions were met
     """
-    trend_active = (salma_color == 1) & (trf_long == 1)
-    trend_age = pd.Series(0, index=salma_color.index, dtype=int)
+    trend_active = ((salma_color == 1) & (trf_long == 1)).to_numpy()
+    n = len(trend_active)
+    age_arr = np.zeros(n, dtype=int)
+    run = 0
+    for i in range(n):
+        run = run + 1 if trend_active[i] else 0
+        age_arr[i] = run
 
-    for i in range(len(trend_active)):
-        if trend_active.iloc[i]:
-            # Count consecutive bars backwards
-            age = 0
-            for j in range(i, -1, -1):
-                if trend_active.iloc[j]:
-                    age += 1
-                else:
-                    break
-            trend_age.iloc[i] = age
-        else:
-            trend_age.iloc[i] = 0
-
-    return trend_age
+    return pd.Series(age_arr, index=salma_color.index, dtype=int)
 
 
 def calculate_salma_proximity(close: pd.Series, salma_line: pd.Series) -> pd.Series:
