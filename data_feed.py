@@ -142,25 +142,108 @@ class DataFeed:
                 return fn(self.binance)
             raise
 
-    def load_binance_markets(self):
-        return self._binance_retry(lambda ex: ex.load_markets())
+    # ------------------------------------------------------------------ #
+    # Pure-REST USDT universe (no ccxt / api.binance.com → avoids HTTP 451)
+    # ------------------------------------------------------------------ #
+    def _binance_exchange_info_rest(self) -> dict:
+        r = _get_session().get(f"{DATA_API_VISION}/exchangeInfo", timeout=12)
+        r.raise_for_status()
+        return r.json()
 
-    def fetch_binance_tickers(self):
-        return self._binance_retry(lambda ex: ex.fetch_tickers())
+    def _binance_24hr_rest(self) -> list:
+        r = _get_session().get(f"{DATA_API_VISION}/ticker/24hr", timeout=12)
+        r.raise_for_status()
+        return r.json()
+
+    def _kucoin_all_tickers_rest(self) -> list:
+        r = _get_session().get("https://api.kucoin.com/api/v1/market/allTickers", timeout=12)
+        r.raise_for_status()
+        return (r.json().get("data") or {}).get("ticker") or []
+
+    @staticmethod
+    def _is_excluded_usdt(base: str) -> bool:
+        """Exclude stablecoins and leveraged tokens (UP/DOWN/BULL/BEAR).
+
+        The length check keeps legitimate coins such as JUP while still
+        excluding leveraged tokens like BTCUP/ETHDOWN.
+        """
+        if base.upper() in ("USDC", "FDUSD", "TUSD", "USDP", "EUR", "BUSD", "DAI", "USDT"):
+            return True
+        b = base.upper()
+        if len(b) > 3 and (b.endswith("UP") or b.endswith("DOWN")
+                           or b.endswith("BULL") or b.endswith("BEAR")):
+            return True
+        return False
+
+    def _binance_usdt_symbols_rest(self, top_n: int, min_vol_usdt: float) -> List[str]:
+        info = self._binance_exchange_info_rest()
+        vol = {}
+        for t in self._binance_24hr_rest():
+            try:
+                vol[t["symbol"]] = float(t.get("quoteVolume") or 0)
+            except Exception:
+                continue
+        rows = []
+        for s in info.get("symbols", []):
+            if s.get("quoteAsset") != "USDT":
+                continue
+            if s.get("status") != "TRADING":
+                continue
+            if s.get("isSpotTradingAllowed") is False:
+                continue
+            base = s.get("baseAsset", "")
+            if not base or self._is_excluded_usdt(base):
+                continue
+            qv = vol.get(s.get("symbol"), 0)
+            if qv < min_vol_usdt:
+                continue
+            rows.append((f"{base}/USDT", qv))
+        rows.sort(key=lambda x: x[1], reverse=True)
+        return [sym for sym, _ in rows[:top_n]] if top_n else sorted(s for s, _ in rows)
+
+    def _kucoin_usdt_symbols_rest(self, top_n: int, min_vol_usdt: float) -> List[str]:
+        rows = []
+        for t in self._kucoin_all_tickers_rest():
+            sym = t.get("symbol", "")
+            if not sym.endswith("-USDT"):
+                continue
+            base = sym[:-5]
+            if self._is_excluded_usdt(base):
+                continue
+            try:
+                qv = float(t.get("volValue") or 0)
+            except Exception:
+                qv = 0
+            if qv < min_vol_usdt:
+                continue
+            rows.append((f"{base}/USDT", qv))
+        rows.sort(key=lambda x: x[1], reverse=True)
+        return [sym for sym, _ in rows[:top_n]] if top_n else sorted(s for s, _ in rows)
 
     def fetch_binance_usdt_symbols(self, min_vol_usdt: float = 0,
                                    top_n: int = None) -> List[str]:
-        """Active Binance Spot /USDT pairs (excluding stablecoins & leveraged tokens).
+        """Most liquid active /USDT Spot pairs via Binance's public data mirror.
 
-        With ``top_n`` set, returns the most liquid ``top_n`` pairs by 24h volume.
+        Pure REST (exchangeInfo + ticker/24hr) — deliberately does NOT use ccxt or
+        api.binance.com, so it works from HTTP-451-restricted IPs (GitHub Actions
+        US runners). Falls back to KuCoin's allTickers if Binance fails.
         """
+        n = top_n or 60
         try:
-            markets = self.load_binance_markets()
-            tickers = self.fetch_binance_tickers()
+            syms = self._binance_usdt_symbols_rest(n, min_vol_usdt)
+            if syms:
+                logger.info(f"Binance vision: {len(syms)} USDT paritesi bulundu.")
+                return syms
         except Exception as e:
-            logger.error(f"Binance sembol listesi alinamadi: {e}")
-            return []
-        return filter_binance_usdt_spot(markets, tickers, min_vol_usdt, top_n)
+            logger.warning(f"Binance vision sembol listesi alinamadi: {e}")
+        try:
+            syms = self._kucoin_usdt_symbols_rest(n, min_vol_usdt)
+            if syms:
+                logger.info(f"KuCoin fallback: {len(syms)} USDT paritesi bulundu.")
+                return syms
+        except Exception as e:
+            logger.error(f"KuCoin sembol fallback de basarisiz: {e}")
+        return []
 
     # ------------------------------------------------------------------ #
     # Lookback

@@ -31,26 +31,19 @@ def get_all_bist_symbols():
         pass
     return FALLBACK_BIST
 
-def get_all_binance_usdt_symbols(min_vol_usdt=1000000):
+def get_all_binance_usdt_symbols(min_vol_usdt=0, top_n=60):
     """Binance Spot /USDT evreni (harici kullanim icin ince sarmalayici).
 
-    Tarama icin asil kaynak DataFeed.fetch_binance_usdt_symbols()'dir.
+    Dogrudan hafif REST yolunu (DataFeed.fetch_binance_usdt_symbols) kullanir;
+    ccxt/api.binance.com kullanmaz, boylece 451 kisitli IP'lerde calisir.
     """
-    from data_feed import (
-        create_binance_exchange, is_binance_region_block, filter_binance_usdt_spot,
-    )
-    ex = create_binance_exchange()
+    from data_feed import DataFeed
     try:
-        markets = ex.load_markets()
-        tickers = ex.fetch_tickers()
-    except Exception as e:
-        if is_binance_region_block(e):
-            ex = create_binance_exchange(data_vision=True)
-            markets = ex.load_markets(True)
-            tickers = ex.fetch_tickers()
-        else:
-            raise
-    return filter_binance_usdt_spot(markets, tickers, min_vol_usdt)
+        with open("config.json", encoding="utf-8") as f:
+            cfg = json.load(f)
+    except Exception:
+        cfg = {}
+    return DataFeed(cfg).fetch_binance_usdt_symbols(min_vol_usdt=min_vol_usdt, top_n=top_n)
 
 
 class LiveEngine:
@@ -503,7 +496,8 @@ class LiveEngine:
                         f"Kalan Kasa: {self.bot.portfolio.get_balance(market):,.2f}"
                     )
 
-        # --- Build the radar: top 10 Binance pairs by score (always populated) + BIST trend rows ---
+        # --- Build the radar: save BIST and CRYPTO candidates separately ---
+        # Guarantee: the top 10 highest-scoring CRYPTO pairs are always written.
         cand_syms = {c["symbol"] for c in self.candidates}
         now_str = datetime.now(timezone(timedelta(hours=3))).strftime("%H:%M:%S")
 
@@ -511,20 +505,29 @@ class LiveEngine:
             [w for w in self.watch_rows if w["market"] == "CRYPTO"],
             key=lambda x: x["score"], reverse=True
         )[:10]
+        # BIST candidates saved separately (top by score; independent of crypto)
         bist_watch = sorted(
-            [w for w in self.watch_rows if w["market"] == "BIST" and w["trend_active"]],
+            [w for w in self.watch_rows if w["market"] == "BIST"],
             key=lambda x: x["score"], reverse=True
         )[:5]
 
+        def _status(w):
+            return "ALIM ADAYI" if w["symbol"] in cand_syms else "İZLEMEDE"
+
         radar_built = []
-        for w in crypto_watch + bist_watch:
-            status = "ALIM ADAYI" if w["symbol"] in cand_syms else "İZLEMEDE"
-            radar_built.append((w["market"], w["symbol"], w["price"], status,
+        for w in crypto_watch:
+            radar_built.append((w["market"], w["symbol"], w["price"], _status(w),
+                                int(w["score"]), now_str))
+        for w in bist_watch:
+            radar_built.append((w["market"], w["symbol"], w["price"], _status(w),
                                 int(w["score"]), now_str))
 
         self.radar_rows = radar_built
         self.save_radar(self.radar_rows[:15])
-        log.info(f"=== TARAMA TAMAMLANDI (Radar {len(self.radar_rows)} kayit, {len(self.candidates)} alim adayi) ===")
+        log.info(
+            f"=== TARAMA TAMAMLANDI (Radar: {len(crypto_watch)} kripto + "
+            f"{len(bist_watch)} BIST kayit, {len(self.candidates)} alim adayi) ==="
+        )
 
     def run_forever(self):
         threading.Thread(target=self.telegram_listener, daemon=True).start()
