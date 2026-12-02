@@ -183,41 +183,36 @@ class LiveEngine:
         return min(score, 100)
 
     def check_entry_signal(self, latest, prev, df) -> tuple:
-        """
-        Check if entry conditions are met.
-        Returns: (bool, str) - (signal_triggered, signal_type)
-        signal_type: "fresh_crossover" or "pullback_reacceleration"
-        """
-        # Base conditions: TRF Long + SALMA Green
-        trf_long = int(latest.get("trf_long", 0)) == 1
-        salma_green = int(latest.get("salma_color", 0)) == 1
+        """Entry logic — 3 clear rules (works for all Binance Spot pairs).
 
-        if not (trf_long and salma_green):
+        Rules
+        1. TRF direction: TRF must be in an active Long state, i.e. the most
+           recent TRF signal is Long (no Short since). We accept 1..10 bars
+           since the Long state began (the "signal printed exactly this bar"
+           and overly narrow trend_age gates are removed).
+        2. SALMA reversal confirmation: SALMA is green and we are within the
+           first 3 green bars (salma_green_age 1..3).
+        3. Price confirmation: last closed candle close > SALMA line.
+
+        Returns: (bool, str) - (signal_triggered, signal_type)
+        """
+        # 1) TRF active Long, 1..10 bars since it turned long
+        trf_long_age = int(latest.get("trf_long_age", 0) or 0)
+        if not (1 <= trf_long_age <= 10):
             return (False, "")
 
-        trend_age = latest.get("trend_age", 0)
+        # 2) SALMA green, within first 3 green bars
+        salma_green_age = int(latest.get("salma_green_age", 0) or 0)
+        if not (1 <= salma_green_age <= 3):
+            return (False, "")
 
-        # Condition 1: Fresh crossover (trend_age <= max_trend_age)
-        # This includes the salma_red_to_green transition
-        if trend_age > 0 and trend_age <= self.max_trend_age:
-            # Verify it's a genuine fresh signal - either fresh red_to_green or early trend
-            if latest.get("salma_red_to_green", False) or trend_age <= 2:
-                return (True, "fresh_crossover")
+        # 3) Price confirmation: close above SALMA
+        close = float(latest.get("close", 0) or 0)
+        salma = float(latest.get("salma", 0) or 0)
+        if not (salma > 0 and close > salma):
+            return (False, "")
 
-        # Condition 2: Pullback & re-acceleration
-        # Price pulled back to near SALMA (within 1.5%) and then re-accelerated
-        if latest.get("reaccelerated", False):
-            # Verify the pullback happened recently (within last few bars)
-            pulled_back_recent = False
-            for i in range(min(5, len(df))):
-                idx = -(i+1)
-                if df.iloc[idx].get("near_salma", False):
-                    pulled_back_recent = True
-                    break
-            if pulled_back_recent:
-                return (True, "pullback_reacceleration")
-
-        return (False, "")
+        return (True, "trf_long_salma_green")
 
     def check_filters(self, latest) -> tuple:
         """Check RSI and RVOL filters"""
@@ -361,30 +356,23 @@ class LiveEngine:
         if market == "BIST" and not self.is_market_open("BIST"):
             return
 
+        # Evaluate the 3-rule entry signal. Record it for the radar status even if
+        # there are no free slots or funds (score never blocks a candidate here).
+        signal_triggered, signal_type = self.check_entry_signal(latest, prev, df)
+        if not signal_triggered:
+            return
+        self.entry_signal_syms.add(symbol)
+
+        # Position slots / affordability only affect execution, not radar detection
         open_cnt = len(pm.get_open_positions(market))
         max_pos = self.markets_cfg.get(market, {}).get("max_positions", 3)
         if open_cnt >= max_pos:
             return
 
-        # Check entry signal
-        signal_triggered, signal_type = self.check_entry_signal(latest, prev, df)
-        if not signal_triggered:
-            return
-
-        # Check quality filters
-        filters_pass, filter_msg = self.check_filters(latest)
-        if not filters_pass:
-            log.debug(f"{symbol} filtered out: {filter_msg}")
-            return
-
-        # Score already computed above (used for the radar as well)
-
-        # Store candidate for ranking
         qty = self.calculate_position_size(market, current_price)
         if qty <= 0:
             return
 
-        # Check if we can actually afford it
         can_trade, reason = pm.can_open_position(market, symbol, current_price, qty)
         if not can_trade:
             log.debug(f"Cannot buy {symbol}: {reason}")
@@ -415,14 +403,15 @@ class LiveEngine:
         self.radar_rows = []
         self.watch_rows = []
         self.candidates = []
+        self.entry_signal_syms = set()
         log.info("=== TAM PYASA TARAMASI BAŞLADI ===")
 
-        # 1. CRYPTO (7/24) — Binance Spot evreni (hacme göre en likit 60 parite)
+        # 1. CRYPTO (7/24) — Binance Spot evreni (hacme göre en likit 100 parite)
         pm = self.bot.portfolio
         scanned = set()
         try:
-            cry_syms = self.bot.data_feed.fetch_binance_usdt_symbols(min_vol_usdt=0, top_n=60)
-            log.info(f"Binance Spot taranacak parite sayısı (top 60 by volume): {len(cry_syms)}")
+            cry_syms = self.bot.data_feed.fetch_binance_usdt_symbols(min_vol_usdt=0, top_n=100)
+            log.info(f"Binance Spot taranacak parite sayısı (top 100 by volume): {len(cry_syms)}")
             batch = self.bot.data_feed.fetch_crypto_batch(cry_syms, limit=250)
             for sym in cry_syms:
                 scanned.add(sym)
@@ -498,7 +487,8 @@ class LiveEngine:
 
         # --- Build the radar: save BIST and CRYPTO candidates separately ---
         # Guarantee: the top 10 highest-scoring CRYPTO pairs are always written.
-        cand_syms = {c["symbol"] for c in self.candidates}
+        # "ALIM ADAYI" reflects the 3-rule entry signal (independent of funds/slots).
+        entry_syms = getattr(self, "entry_signal_syms", set())
         now_str = datetime.now(timezone(timedelta(hours=3))).strftime("%H:%M:%S")
 
         crypto_watch = sorted(
@@ -512,7 +502,7 @@ class LiveEngine:
         )[:5]
 
         def _status(w):
-            return "ALIM ADAYI" if w["symbol"] in cand_syms else "İZLEMEDE"
+            return "ALIM ADAYI" if w["symbol"] in entry_syms else "İZLEMEDE"
 
         radar_built = []
         for w in crypto_watch:

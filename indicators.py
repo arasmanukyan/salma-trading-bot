@@ -266,6 +266,40 @@ def calculate_trend_age(salma_color: pd.Series, trf_long: pd.Series) -> pd.Serie
     return pd.Series(age_arr, index=salma_color.index, dtype=int)
 
 
+def _run_length(mask: pd.Series) -> pd.Series:
+    """Consecutive True-run length for each bar (0 where False). O(n)."""
+    arr = mask.to_numpy(dtype=bool)
+    n = len(arr)
+    out = np.zeros(n, dtype=int)
+    run = 0
+    for i in range(n):
+        run = run + 1 if arr[i] else 0
+        out[i] = run
+    return pd.Series(out, index=mask.index, dtype=int)
+
+
+def _line_dir(line: pd.Series) -> pd.Series:
+    """Direction of a Range-Filter line (1 up, -1 down, holds on flat).
+
+    For the Twin Range Filter this is exactly the filter's internal direction:
+    the line only rises when the direction is up, only falls when down, and is
+    flat otherwise.
+    """
+    v = line.to_numpy(dtype=float)
+    n = len(v)
+    out = np.zeros(n, dtype=int)
+    if n:
+        out[0] = 1
+    for i in range(1, n):
+        if np.isnan(v[i]) or np.isnan(v[i - 1]) or v[i] == v[i - 1]:
+            out[i] = out[i - 1]
+        elif v[i] > v[i - 1]:
+            out[i] = 1
+        else:
+            out[i] = -1
+    return pd.Series(out, index=line.index, dtype=int)
+
+
 def calculate_salma_proximity(close: pd.Series, salma_line: pd.Series) -> pd.Series:
     """
     Calculate how close price is to SALMA line as percentage
@@ -323,6 +357,11 @@ def calculate_all_indicators(
     df['trf_long_prev'] = df['trf_long'].shift(1)
     df['trf_long_signal'] = (df['trf_long'] == 1) & (df['trf_long_prev'] == 0)
 
+    # Fast Range-Filter direction = the "TRF is currently Long/Short" trend state.
+    # (Long persists across neutral bars until the fast filter flips short.)
+    df['trf_fast_dir'] = _line_dir(trf_fast)
+    df['trf_slow_dir'] = _line_dir(trf_slow)
+
     # RSI(14)
     df['rsi'] = rsi(close, 14)
 
@@ -334,6 +373,12 @@ def calculate_all_indicators(
 
     # Trend age (bars since TRF Long + SALMA Green started)
     df['trend_age'] = calculate_trend_age(salma_color, df['trf_long'])
+
+    # Separate ages used by the entry rules:
+    #   trf_long_age    -> bars since the FAST filter turned long (1..10 valid)
+    #   salma_green_age -> bars since SALMA turned green (1..3 valid)
+    df['trf_long_age'] = _run_length(df['trf_fast_dir'] == 1)
+    df['salma_green_age'] = _run_length(df['salma_color'] == 1)
 
     # SALMA proximity (%)
     df['salma_proximity_pct'] = calculate_salma_proximity(close, salma_line)
