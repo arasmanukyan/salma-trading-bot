@@ -266,12 +266,15 @@ class LiveEngine:
 
     def check_stop_loss_and_signals(self, market: str, symbol: str, df: pd.DataFrame):
         pm = self.bot.portfolio
+        # Exclude the still-forming (unclosed) last candle; use only closed bars.
+        if len(df) > 1:
+            df = df.iloc[:-1]
         df = calculate_all_indicators(df, self.bot.salma_params, self.bot.trf_params)
 
-        # Use last CLOSED candle for signals (iloc[-2])
-        latest = df.iloc[-2]
-        prev = df.iloc[-3] if len(df) > 2 else latest
-        current_price = float(df.iloc[-1]["close"])  # Current forming candle
+        # Last CLOSED candle is now the final row
+        latest = df.iloc[-1]
+        prev = df.iloc[-2] if len(df) > 1 else latest
+        current_price = float(latest["close"])
         atr = float(latest.get("atr", 0))
 
         # Record every scanned symbol for the radar (top-scored ones are persisted later).

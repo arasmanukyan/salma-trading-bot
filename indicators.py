@@ -105,37 +105,31 @@ def salma_v3(
     sd_length: int = 5,
     **kwargs
 ) -> Tuple[pd.Series, pd.Series]:
+    """SALMA v3.0 — RedK "SmoothAndLazyMA" (TradingView Pine, exact).
+
+    baseline = WMA(close, mult_len=5)
+    dev      = 0.3 * STDEV(close, 5)          (ta.stdev = population, ddof=0)
+    cprice   = clip(close, baseline - dev, baseline + dev)
+    REMA     = WMA(WMA(cprice, length), smooth)   (smooth = 1 → identity)
+
+    color: REMA_up = REMA > REMA[1] → 1 (green) else -1 (red).
+    green_age = consecutive REMA_up bars (first green bar = 1).
     """
-    SALMA v3.0 - Smooth and Lazy Moving Average
+    sd_len = int(sd_length) if sd_length else 5
+    smooth = int(extra_smooth) if extra_smooth and int(extra_smooth) > 0 else 1
 
-    Parameters:
-    - close: Close price series
-    - length: Main smoothing length (default 45)
-    - extra_smooth: Additional smoothing factor (default 1)
-    - sd_width: Standard deviation width multiplier (default 0.3)
-    - sd_length: Standard deviation calculation length (default 5)
+    baseline = wma(close, sd_len)
+    dev = float(sd_width) * stdev(close, sd_len)
 
-    Returns:
-    - salma_line: The SALMA line values
-    - salma_color: 1 for green (rising), -1 for red (falling), 0 for neutral
-    """
-    # First smoothing pass - Weighted Moving Average
-    wma1 = wma(close, length)
+    lo = baseline - dev
+    hi = baseline + dev
+    cprice = close.copy()
+    valid = lo.notna() & hi.notna()
+    cprice[valid] = close[valid].clip(lower=lo[valid], upper=hi[valid])
 
-    # Second smoothing pass - EMA on WMA
-    ema1 = ema(wma1, length)
+    salma_line = wma(wma(cprice, int(length)), smooth)
 
-    # Third smoothing pass - RMA (Wilder's) on EMA
-    rma1 = rma(ema1, length)
-
-    # Extra smoothing if specified
-    if extra_smooth > 0:
-        for _ in range(extra_smooth):
-            rma1 = rma(rma1, length)
-
-    salma_line = rma1.copy()
-
-    # Determine color based on SALMA slope (NumPy loop)
+    # Color from REMA slope (REMA_up = REMA > REMA[1])
     vals = salma_line.to_numpy(dtype=float)
     n = len(vals)
     colors = np.zeros(n, dtype=int)
@@ -143,17 +137,39 @@ def salma_v3(
         a, b = vals[i], vals[i - 1]
         if np.isnan(a) or np.isnan(b):
             colors[i] = 0
-        elif a > b:
-            colors[i] = 1
-        elif a < b:
-            colors[i] = -1
         else:
-            colors[i] = colors[i - 1]
-    if n > 1:
-        colors[0] = 1 if vals[1] > vals[0] else -1
+            colors[i] = 1 if a > b else -1
+    if n:
+        colors[0] = 0  # no previous value → undefined
 
     salma_color = pd.Series(colors, index=close.index, dtype=int)
     return salma_line, salma_color
+
+
+def _smoothrng(x: pd.Series, t: int, m: float) -> pd.Series:
+    """Pine colinmck smoothrng: EMA(EMA(|x-x[1]|, t), 2t-1) * m."""
+    wper = t * 2 - 1
+    avrng = ema(x.diff().abs(), t)        # ema alpha=2/(n+1), adjust=False
+    return ema(avrng, wper) * m
+
+
+def _rngfilt(x: pd.Series, r: pd.Series) -> pd.Series:
+    """Pine colinmck rngfilt loop (exact), with nz()=0 for the first bar."""
+    xa = x.to_numpy(dtype=float)
+    ra = r.to_numpy(dtype=float)
+    n = len(xa)
+    filt = np.zeros(n, dtype=float)
+    for i in range(n):
+        prev = 0.0 if i == 0 else filt[i - 1]   # nz(filt[1])
+        ri = ra[i] if not np.isnan(ra[i]) else 0.0
+        xi = xa[i]
+        if xi > prev:
+            cand = xi - ri
+            filt[i] = prev if cand < prev else cand
+        else:
+            cand = xi + ri
+            filt[i] = prev if cand > prev else cand
+    return pd.Series(filt, index=x.index)
 
 
 def twin_range_filter(
@@ -164,84 +180,54 @@ def twin_range_filter(
     slow_range: float = 2.0,
     **kwargs
 ) -> Tuple[pd.Series, pd.Series, pd.Series]:
-    """
-    Twin Range Filter
+    """Twin Range Filter (colinmck, TradingView Pine exact).
 
-    Parameters:
-    - close: Close price series
-    - fast_period: Fast filter period (default 12)
-    - fast_range: Fast filter range multiplier (default 1.0)
-    - slow_period: Slow filter period (default 4)
-    - slow_range: Slow filter range multiplier (default 2.0)
+    smrng = (smoothrng(close,12,1.0) + smoothrng(close,4,2.0)) / 2
+    filt  = rngfilt(close, smrng)
+    upward/downward counters per Pine; longCond/shortCond; CondIni state.
 
     Returns:
-    - trf_fast: Fast filter line
-    - trf_slow: Slow filter line
-    - trf_signal: 1 for Long, -1 for Short, 0 for Neutral
+    - filt   : range-filter line
+    - smrng  : the smoothed range (kept for compatibility/plot)
+    - condini: 1 (Long active) / -1 (Short active) / 0 (neutral, holds prev)
     """
-    # Calculate True Range for both periods
-    high_low = close.rolling(2).max() - close.rolling(2).min()
-    close_np = close.to_numpy(dtype=float)
-    n = len(close_np)
+    per1, mult1 = int(fast_period), float(fast_range)
+    per2, mult2 = int(slow_period), float(slow_range)
 
-    # Fast filter
-    fast_range_val = (high_low.rolling(fast_period).mean() * fast_range).to_numpy()
-    trf_fast = np.empty(n, dtype=float)
-    trf_fast[0] = close_np[0]
-    fast_dir = np.zeros(n, dtype=int)
-    fast_dir[0] = 1
+    smrng = (_smoothrng(close, per1, mult1) + _smoothrng(close, per2, mult2)) / 2.0
+    filt = _rngfilt(close, smrng)
 
+    fa = filt.to_numpy(dtype=float)
+    ca = close.to_numpy(dtype=float)
+    n = len(fa)
+    upward = np.zeros(n, dtype=int)
+    downward = np.zeros(n, dtype=int)
     for i in range(1, n):
-        prev_fast = trf_fast[i - 1]
-        curr_close = close_np[i]
-        range_val = fast_range_val[i]
-        if np.isnan(range_val):
-            range_val = 0.0
-
-        if curr_close > prev_fast + range_val:
-            trf_fast[i] = curr_close - range_val
-            fast_dir[i] = 1
-        elif curr_close < prev_fast - range_val:
-            trf_fast[i] = curr_close + range_val
-            fast_dir[i] = -1
+        if fa[i] > fa[i - 1]:
+            upward[i] = upward[i - 1] + 1
+            downward[i] = 0
+        elif fa[i] < fa[i - 1]:
+            downward[i] = downward[i - 1] + 1
+            upward[i] = 0
         else:
-            trf_fast[i] = prev_fast
-            fast_dir[i] = fast_dir[i - 1]
+            upward[i] = upward[i - 1]
+            downward[i] = downward[i - 1]
 
-    # Slow filter
-    slow_range_val = (high_low.rolling(slow_period).mean() * slow_range).to_numpy()
-    trf_slow = np.empty(n, dtype=float)
-    trf_slow[0] = close_np[0]
-    slow_dir = np.zeros(n, dtype=int)
-    slow_dir[0] = 1
-
-    for i in range(1, n):
-        prev_slow = trf_slow[i - 1]
-        curr_close = close_np[i]
-        range_val = slow_range_val[i]
-        if np.isnan(range_val):
-            range_val = 0.0
-
-        if curr_close > prev_slow + range_val:
-            trf_slow[i] = curr_close - range_val
-            slow_dir[i] = 1
-        elif curr_close < prev_slow - range_val:
-            trf_slow[i] = curr_close + range_val
-            slow_dir[i] = -1
-        else:
-            trf_slow[i] = prev_slow
-            slow_dir[i] = slow_dir[i - 1]
-
-    # Generate signals: Long when both fast and slow are bullish (vectorised)
-    trf_signal = np.where(
-        (fast_dir == 1) & (slow_dir == 1), 1,
-        np.where((fast_dir == -1) & (slow_dir == -1), -1, 0),
-    )
+    condini = np.zeros(n, dtype=int)
+    state = 0
+    for i in range(n):
+        long_cond = (ca[i] > fa[i]) and (upward[i] > 0)
+        short_cond = (ca[i] < fa[i]) and (downward[i] > 0)
+        if long_cond:
+            state = 1
+        elif short_cond:
+            state = -1
+        condini[i] = state
 
     idx = close.index
-    return (pd.Series(trf_fast, index=idx),
-            pd.Series(trf_slow, index=idx),
-            pd.Series(trf_signal, index=idx, dtype=int))
+    return (pd.Series(filt, index=idx),
+            pd.Series(smrng, index=idx),
+            pd.Series(condini, index=idx, dtype=int))
 
 
 def calculate_trend_age(salma_color: pd.Series, trf_long: pd.Series) -> pd.Series:
@@ -348,19 +334,16 @@ def calculate_all_indicators(
     df['salma_red_to_green'] = (df['salma_prev_color'] == -1) & (df['salma_color'] == 1)
     df['salma_green_to_red'] = (df['salma_prev_color'] == 1) & (df['salma_color'] == -1)
 
-    # Twin Range Filter
-    trf_fast, trf_slow, trf_signal = twin_range_filter(close, **trf_params)
-    df['trf_fast'] = trf_fast
-    df['trf_slow'] = trf_slow
-    df['trf_signal'] = trf_signal  # 1=Long, -1=Short, 0=Neutral
-    df['trf_long'] = (trf_signal == 1).astype(int)
+    # Twin Range Filter (colinmck Pine): filt + CondIni state
+    trf_filt, trf_smrng, condini = twin_range_filter(close, **trf_params)
+    df['trf_filt'] = trf_filt
+    df['trf_smrng'] = trf_smrng
+    df['trf_fast'] = trf_filt     # backward-compat alias for plotting
+    df['trf_slow'] = trf_smrng    # backward-compat alias
+    df['trf_signal'] = condini    # CondIni: 1=Long, -1=Short, 0=neutral(holds prev)
+    df['trf_long'] = (condini == 1).astype(int)
     df['trf_long_prev'] = df['trf_long'].shift(1)
     df['trf_long_signal'] = (df['trf_long'] == 1) & (df['trf_long_prev'] == 0)
-
-    # Fast Range-Filter direction = the "TRF is currently Long/Short" trend state.
-    # (Long persists across neutral bars until the fast filter flips short.)
-    df['trf_fast_dir'] = _line_dir(trf_fast)
-    df['trf_slow_dir'] = _line_dir(trf_slow)
 
     # RSI(14)
     df['rsi'] = rsi(close, 14)
@@ -375,9 +358,9 @@ def calculate_all_indicators(
     df['trend_age'] = calculate_trend_age(salma_color, df['trf_long'])
 
     # Separate ages used by the entry rules:
-    #   trf_long_age    -> bars since the FAST filter turned long (1..10 valid)
-    #   salma_green_age -> bars since SALMA turned green (1..3 valid)
-    df['trf_long_age'] = _run_length(df['trf_fast_dir'] == 1)
+    #   trf_long_age    -> consecutive bars CondIni==1 (Long label bar = 1)
+    #   salma_green_age -> consecutive REMA_up bars (first green bar = 1)
+    df['trf_long_age'] = _run_length(df['trf_long'] == 1)
     df['salma_green_age'] = _run_length(df['salma_color'] == 1)
 
     # SALMA proximity (%)

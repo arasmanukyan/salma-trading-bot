@@ -15,6 +15,7 @@ import pandas as pd
 import numpy as np
 import concurrent.futures
 import threading
+import re
 import requests
 from typing import List, Dict, Optional, Tuple
 from datetime import datetime, timedelta
@@ -59,6 +60,7 @@ TOKENIZED_STOCK_EXPLICIT = {
     "GOOGLON", "AMZNON", "NVDAON", "METAON", "TSLAON", "QQQON", "SPYON",
     "AAPLON", "MSFTON", "NFLXON", "COINON",
     "TQQQB", "QQQB", "SPYB", "SOXLB", "CRCLB", "NBISB", "NVDAB",
+    "ANTB", "SNDKB", "KORUB",
 }
 US_EQUITY_TICKERS = {
     "NVDA", "AAPL", "TSLA", "MSFT", "AMZN", "GOOGL", "META", "NFLX", "AMD",
@@ -66,7 +68,15 @@ US_EQUITY_TICKERS = {
     "SOXL", "PLTR", "BABA", "DIS", "JPM", "V", "MA", "WMT", "XOM", "AVGO",
     "ORCL", "CRM", "ADBE", "PYPL", "SHOP", "UBER", "LYFT", "SNAP",
     "ARKK", "IWM", "DIA", "VOO", "VTI", "TSM", "BIDU", "NIO", "RIVN", "LCID",
+    "ANT", "SNDK", "KORU",
 }
+
+# Only uppercase ASCII letters/digits are valid bases (excludes e.g. 牛来).
+_ASCII_BASE_RE = re.compile(r"^[A-Z0-9]+$")
+
+
+def is_ascii_symbol(base: str) -> bool:
+    return bool(_ASCII_BASE_RE.match((base or "").upper()))
 
 
 def is_tokenized_stock(base: str) -> bool:
@@ -119,7 +129,8 @@ def filter_binance_usdt_spot(markets: dict, tickers: dict,
             continue
         if any(w in sym for w in LEVERAGED_SUBSTRINGS):
             continue
-        if is_tokenized_stock(sym.split("/")[0]):
+        base = sym.split("/")[0]
+        if not is_ascii_symbol(base) or is_tokenized_stock(base):
             continue
         qv = (tickers.get(sym, {}) or {}).get("quoteVolume") or 0
         if qv < min_vol_usdt:
@@ -192,8 +203,10 @@ class DataFeed:
 
     @staticmethod
     def _is_excluded_usdt(base: str) -> bool:
-        """Exclude stablecoins, leveraged tokens (UP/DOWN/BULL/BEAR) and
-        tokenized stocks/ETFs (NVDAB, TQQQB, AAPLX, GOOGLON, ...)."""
+        """Exclude non-ASCII, stablecoins, leveraged tokens (UP/DOWN/BULL/BEAR) and
+        tokenized stocks/ETFs (NVDAB, TQQQB, ANTB, SNDKB, KORUB, ...)."""
+        if not is_ascii_symbol(base):
+            return True
         if base.upper() in ("USDC", "FDUSD", "TUSD", "USDP", "EUR", "BUSD", "DAI", "USDT"):
             return True
         b = base.upper()
