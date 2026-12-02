@@ -249,8 +249,60 @@ class PortfolioManager:
         commission = max(amount * rate, min_comm)
         return round(commission, 2)
 
+    def get_market_total_value(self, market: str) -> float:
+        """Cash + cost basis of open positions for a market."""
+        cash = self.get_balance(market)
+        pos_cost = sum(p.quantity * p.entry_price for p in self.get_open_positions(market))
+        return cash + pos_cost
+
+    def market_max_positions(self, market: str) -> int:
+        """Per-market max positions (falls back to strategy sub-dict, then global)."""
+        m = self.config.get('markets', {}).get(market, {})
+        if 'max_positions' in m:
+            return int(m['max_positions'])
+        ps = self.config.get('strategy', {}).get('position_sizing', {})
+        return int(ps.get(market, {}).get('max_positions', ps.get('max_positions', 10)))
+
+    def market_max_position_pct(self, market: str) -> float:
+        """Per-market max position size as a fraction of cash."""
+        m = self.config.get('markets', {}).get(market, {})
+        if 'max_position_pct' in m:
+            return float(m['max_position_pct'])
+        ps = self.config.get('strategy', {}).get('position_sizing', {})
+        return float(ps.get(market, {}).get('max_position_pct', ps.get('max_position_pct', 0.1)))
+
+    def calculate_position_size(self, market: str, price: float) -> float:
+        """Dynamic fixed slice = current total portfolio value / max_positions.
+
+        Never exceeds available cash per free slot nor the per-market max-size
+        cap (so ``can_open_position`` can never reject it due to rounding).
+        """
+        if price is None or price <= 0:
+            return 0.0
+        max_pos = max(1, self.market_max_positions(market))
+        cash = self.get_balance(market)
+        total_value = self.get_market_total_value(market)
+        open_cnt = len(self.get_open_positions(market))
+        free_slots = max(1, max_pos - open_cnt)
+        max_pct = self.market_max_position_pct(market)
+
+        position_value = min(
+            total_value / max_pos,     # dynamic slice of portfolio
+            cash / free_slots,         # available cash over remaining empty slots
+            cash * max_pct,            # per-market max-size cap
+        )
+        if position_value <= 0:
+            return 0.0
+
+        qty = position_value / price
+        if market.upper() == 'BIST':
+            qty = int(qty)              # whole shares
+        else:
+            qty = round(qty, 6)         # 6 decimals for crypto
+        return qty
+
     def can_open_position(self, market: str, symbol: str, price: float, quantity: float) -> Tuple[bool, str]:
-        """Check if we can open a new position."""
+        """Check if we can open a new position (market-scoped limits, rounding tolerance)."""
         # Check if position already exists
         if self.has_position(market, symbol):
             return False, f"Position already exists for {symbol}"
@@ -264,17 +316,17 @@ class PortfolioManager:
         if total_cost > balance:
             return False, f"Insufficient balance: need {total_cost:.2f}, have {balance:.2f}"
 
-        # Check max positions
-        max_positions = self.config.get('strategy', {}).get('position_sizing', {}).get('max_positions', 5)
+        # Check max positions (per market)
+        max_positions = self.market_max_positions(market)
         current_positions = len(self.get_open_positions(market))
         if current_positions >= max_positions:
             return False, f"Max positions ({max_positions}) reached"
 
-        # Check max position size
-        max_pct = self.config.get('strategy', {}).get('position_sizing', {}).get('max_position_pct', 0.2)
-        max_position_value = balance * max_pct
-        if cost > max_position_value:
-            return False, f"Position size {cost:.2f} exceeds max {max_pct*100}% of balance ({max_position_value:.2f})"
+        # Check max position size (per market, with 0.5% tolerance for rounding)
+        max_pct = self.market_max_position_pct(market)
+        max_allowed = balance * max_pct
+        if cost > max_allowed * 1.005:
+            return False, f"Position size {cost:.2f} exceeds max {max_pct*100}% of balance ({max_allowed:.2f})"
 
         return True, "OK"
 

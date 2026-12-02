@@ -228,24 +228,12 @@ class LiveEngine:
         return (True, "OK")
 
     def calculate_position_size(self, market: str, price: float) -> float:
+        """Dynamic slice = current total portfolio value / max_positions.
+
+        Delegates to PortfolioManager so sizing and can_open_position() stay in
+        sync (no cross-check rejection). BIST -> whole shares, CRYPTO -> 6 dp.
         """
-        Calculate fixed position size based on initial balance slices.
-        BIST: initial_balance / 3 (100000/3)
-        CRYPTO: initial_balance / 10 (1000/10)
-        """
-        pm = self.bot.portfolio
-        initial_balance = pm.get_initial_balance(market)
-        slices = self.markets_cfg.get(market, {}).get("fixed_position_slices", 1)
-
-        position_value = initial_balance / slices
-        qty = position_value / price
-
-        if market == "BIST":
-            qty = int(qty)  # Whole shares
-        else:
-            qty = round(qty, 6)  # 6 decimals for crypto
-
-        return qty
+        return self.bot.portfolio.calculate_position_size(market, price)
 
     def calculate_stop_loss(self, market: str, entry_price: float, atr: float, highest_price: float = None) -> float:
         """

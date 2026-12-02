@@ -51,6 +51,34 @@ STABLE_USDT_PAIRS = {
 # Leveraged tokens to exclude (e.g. BTCUP/USDT, BTCDOWN/USDT).
 LEVERAGED_SUBSTRINGS = ("UP/USDT", "DOWN/USDT", "BULL/USDT", "BEAR/USDT")
 
+# Tokenized stocks / ETFs on Binance. Suffix "B" (e.g. NVDAB, TQQQB, CRCLB) or
+# xStock/"ON" names (AAPLX, GOOGLON). We only exclude when the base clearly maps
+# to a US equity ticker so real coins (SHIB, ARB, BNB, JUP, ...) stay in.
+TOKENIZED_STOCK_EXPLICIT = {
+    "AAPLX", "GOOGLX", "TSLAX", "MSFTX", "AMZNX", "METAX", "NFLXX",
+    "GOOGLON", "AMZNON", "NVDAON", "METAON", "TSLAON", "QQQON", "SPYON",
+    "AAPLON", "MSFTON", "NFLXON", "COINON",
+    "TQQQB", "QQQB", "SPYB", "SOXLB", "CRCLB", "NBISB", "NVDAB",
+}
+US_EQUITY_TICKERS = {
+    "NVDA", "AAPL", "TSLA", "MSFT", "AMZN", "GOOGL", "META", "NFLX", "AMD",
+    "INTC", "COIN", "HOOD", "MSTR", "CRCL", "NBIS", "TQQQ", "QQQ", "SPY",
+    "SOXL", "PLTR", "BABA", "DIS", "JPM", "V", "MA", "WMT", "XOM", "AVGO",
+    "ORCL", "CRM", "ADBE", "PYPL", "SHOP", "UBER", "LYFT", "SNAP",
+    "ARKK", "IWM", "DIA", "VOO", "VTI", "TSM", "BIDU", "NIO", "RIVN", "LCID",
+}
+
+
+def is_tokenized_stock(base: str) -> bool:
+    """True for tokenized equity/ETF tickers, False for normal crypto bases."""
+    b = (base or "").upper()
+    if b in TOKENIZED_STOCK_EXPLICIT:
+        return True
+    # Equity-ticker + 'B' suffix (NVDA->NVDAB). SHIB->SHI / ARB->AR are not tickers.
+    if len(b) > 1 and b.endswith("B") and b[:-1] in US_EQUITY_TICKERS:
+        return True
+    return False
+
 
 def create_binance_exchange(data_vision: bool = False) -> "ccxt.binance":
     """Create a Binance spot exchange (optionally on the public data mirror)."""
@@ -90,6 +118,8 @@ def filter_binance_usdt_spot(markets: dict, tickers: dict,
         if sym in STABLE_USDT_PAIRS:
             continue
         if any(w in sym for w in LEVERAGED_SUBSTRINGS):
+            continue
+        if is_tokenized_stock(sym.split("/")[0]):
             continue
         qv = (tickers.get(sym, {}) or {}).get("quoteVolume") or 0
         if qv < min_vol_usdt:
@@ -162,16 +192,15 @@ class DataFeed:
 
     @staticmethod
     def _is_excluded_usdt(base: str) -> bool:
-        """Exclude stablecoins and leveraged tokens (UP/DOWN/BULL/BEAR).
-
-        The length check keeps legitimate coins such as JUP while still
-        excluding leveraged tokens like BTCUP/ETHDOWN.
-        """
+        """Exclude stablecoins, leveraged tokens (UP/DOWN/BULL/BEAR) and
+        tokenized stocks/ETFs (NVDAB, TQQQB, AAPLX, GOOGLON, ...)."""
         if base.upper() in ("USDC", "FDUSD", "TUSD", "USDP", "EUR", "BUSD", "DAI", "USDT"):
             return True
         b = base.upper()
         if len(b) > 3 and (b.endswith("UP") or b.endswith("DOWN")
                            or b.endswith("BULL") or b.endswith("BEAR")):
+            return True
+        if is_tokenized_stock(base):
             return True
         return False
 
