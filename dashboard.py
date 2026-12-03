@@ -176,35 +176,39 @@ async function toggleTp(idx, market, symbol, enable) {
   } catch (e) {}
   alert('Kâr Yakala ayarı kaydedilemedi.');
 }
-async function triggerTp(market, symbol) {
+async function autoSell(market, symbol, cell) {
   const key = market + '|' + symbol;
   if (TP_PENDING[key]) return;
   TP_PENDING[key] = true;
   try {
-    const res = await fetch('/api/position/trigger-tp-sell', {
+    const res = await fetch('/api/position/auto-sell', {
       method: 'POST', headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({market, symbol})
     });
-    if (res.ok) { const d = await res.json(); if (d.sold) location.reload(); }
+    if (res.ok) {
+      const d = await res.json();
+      if (cell && typeof d.net_pnl_usd === 'number') {
+        const sign = d.net_pnl_usd >= 0 ? '+' : '-';
+        cell.textContent = sign + Math.abs(d.net_pnl_usd).toFixed(2) + ' ' + d.currency +
+          ' (' + sign + '%' + Math.abs(d.pnl_pct).toFixed(2) + ')';
+        cell.className = d.net_pnl_usd >= 0 ? 'pos' : 'neg';
+      }
+      if (d.sold || d.locked) location.reload();
+    }
   } catch (e) {}
   TP_PENDING[key] = false;
 }
 async function refreshPnl() {
-  try {
-    const res = await fetch('/api/positions/pnl');
-    if (!res.ok) return;
-    const data = await res.json();
-    (data.positions || []).forEach(function(p) {
-      const cell = document.querySelector('[data-pnl-key="' + p.key + '"]');
-      if (cell) {
-        const sign = p.net_pnl_usd >= 0 ? '+' : '-';
-        cell.textContent = sign + Math.abs(p.net_pnl_usd).toFixed(2) + ' ' + p.currency +
-          ' (' + sign + '%' + Math.abs(p.pnl_pct).toFixed(2) + ')';
-        cell.className = p.net_pnl_usd >= 0 ? 'pos' : 'neg';
-      }
-      if (p.tp_enabled && p.net_pnl_usd >= p.tp_target_usd) triggerTp(p.market, p.symbol);
-    });
-  } catch (e) {}
+  // Every open position is checked against the full automatic exit rules
+  // (tp switch, +4$ TP, +2$ breakeven lock, breakeven stop, -4$ stop loss)
+  // even when the manual "Kâr Yakala" switch is off.
+  const cells = document.querySelectorAll('[data-pnl-key]');
+  for (const cell of cells) {
+    const key = cell.getAttribute('data-pnl-key') || '';
+    const parts = key.split('|');
+    if (parts.length < 2) continue;
+    await autoSell(parts[0], parts.slice(1).join('|'), cell);
+  }
 }
 setInterval(refreshPnl, 15000);
 </script>
@@ -338,8 +342,8 @@ def _build_positions(rows, currencies, cfg=None):
     return result
 
 
-def _send_manual_sell_tg(cfg, trade, price):
-    """Send a dedicated 🔴 MANUEL SATIŞ notification to Telegram."""
+def _send_manual_sell_tg(cfg, trade, price, reason="MANUEL SATIŞ"):
+    """Send a dedicated sell notification to Telegram."""
     tg = cfg.get("telegram", {})
     token = (os.environ.get("TELEGRAM_TOKEN")
              or os.environ.get("TELEGRAM_BOT_TOKEN")
@@ -349,7 +353,7 @@ def _send_manual_sell_tg(cfg, trade, price):
         return
     currency = {"BIST": "TRY", "CRYPTO": "USDT"}.get(trade.market, "")
     text = (
-        f"🔴 <b>MANUEL SATIŞ</b>\n"
+        f"🔴 <b>{reason}</b>\n"
         f"📊 <b>Sembol:</b> {trade.symbol}\n"
         f"📦 <b>Miktar:</b> {trade.quantity:.6f}\n"
         f"💵 <b>Fiyat:</b> {fmt_price(price)} {currency}\n"
@@ -398,7 +402,7 @@ def _persist_db():
             "GIT_COMMITTER_EMAIL": "bot@users.noreply.github.com",
         })
         _run(["git", "add", "trading_bot.db"], env)
-        _run(["git", "commit", "-m", "Manuel pozisyon kapatma - trading_bot.db guncellendi"], env)
+        _run(["git", "commit", "-m", "Otomatik pozisyon kapatma - trading_bot.db guncellendi"], env)
         push = _run(["git", "push", auth_url, "HEAD:main"], env)
         if push.returncode != 0:
             # Remote likely advanced (hourly scanner). Best-effort rebase + retry.
@@ -549,6 +553,128 @@ def api_positions_pnl():
     return jsonify(positions=out)
 
 
+AUTO_EXIT_REASONS = {"MANUAL_TP_SWITCH", "TAKE_PROFIT", "BREAKEVEN_STOP", "STOP_LOSS"}
+
+
+@app.route("/api/position/auto-sell", methods=["POST"])
+def api_auto_sell():
+    """15s fully-automatic exit check for one open position.
+
+    Applies the same rules as LiveEngine.evaluate_exit but using live ticker
+    prices only (no candles): tp switch -> take profit -> breakeven lock ->
+    breakeven stop -> stop loss. Persists the breakeven lock and pushes the DB.
+    The optional ``exit_reason`` sent by the client is accepted only when it
+    matches the rule that actually triggered.
+    """
+    data = request.get_json(silent=True) or request.form
+    market = (data.get("market") or "").strip().upper()
+    symbol = (data.get("symbol") or "").strip()
+    requested_reason = str(data.get("exit_reason") or "").strip().upper()
+    if not market or not symbol:
+        return jsonify(sold=False, error="missing_params"), 400
+
+    # Double-sell protection: one check/close per position at a time.
+    if not _SELL_LOCK.acquire(blocking=False):
+        return jsonify(sold=False, reason="busy")
+    try:
+        pm, cfg = _get_portfolio()
+        pos = pm.get_position(market, symbol)
+        if pos is None:
+            return jsonify(sold=False, reason="no_position")
+        try:
+            price = _get_live_price(market, symbol)
+        except Exception:
+            price = None
+        if price is None or price <= 0:
+            return jsonify(sold=False, reason="no_price")
+
+        entry = float(pos.entry_price)
+        qty = float(pos.quantity)
+        fee = pm.calculate_commission(market, price * qty)
+        net = (price - entry) * qty - fee
+        pnl_pct = (price - entry) / entry * 100.0 if entry > 0 else 0.0
+        is_bist = (market == "BIST")
+        currency = "TRY" if is_bist else "USDT"
+
+        rr = cfg.get("strategy", {}).get("risk_rules", {})
+        tp_usd = float(rr.get("tp_usd", 4.0))
+        be_usd = float(rr.get("be_usd", 2.0))
+        max_loss = float(rr.get("max_loss_usd", 4.0))
+        bist_tp = float(rr.get("bist_tp_pct", 0.02))
+        bist_be = float(rr.get("bist_be_pct", 0.01))
+        bist_stop = float(rr.get("bist_stop_pct", 0.02))
+        be_mult = float(rr.get("breakeven_mult", 1.0025))
+        target = float(pos.tp_target_usd or 2.0)
+        locked = int(pos.breakeven_locked or 0)
+
+        computed = ""
+        # 1) Manual "Kâr Yakala" switch
+        if int(pos.tp_switch_enabled or 0) == 1 and net >= target:
+            computed = "MANUAL_TP_SWITCH"
+        # 2) Automatic take profit
+        elif (pnl_pct >= bist_tp * 100.0) if is_bist else (net >= tp_usd):
+            computed = "TAKE_PROFIT"
+
+        # 3) Breakeven lock (persist even when there is no exit)
+        locked_now = False
+        if not locked:
+            be_hit = (pnl_pct >= bist_be * 100.0) if is_bist else (net >= be_usd)
+            if be_hit:
+                be_stop = entry * be_mult
+                pm.update_position_breakeven(market, symbol, 1, be_stop)
+                pos.breakeven_locked = 1
+                pos.stop_loss = be_stop
+                locked = 1
+                locked_now = True
+                logger.info(f"Breakeven kilitlendi: {market} {symbol} stop={be_stop:.8g}")
+
+        # 4) Breakeven stop hit
+        if not computed and locked:
+            be_stop = float(pos.stop_loss or (entry * be_mult))
+            if be_stop > 0 and price <= be_stop:
+                computed = "BREAKEVEN_STOP"
+
+        # 5) Maximum loss / hard stop
+        if not computed:
+            stop_hit = ((pnl_pct <= -bist_stop * 100.0) if is_bist
+                        else (net <= -max_loss or price <= entry * 0.99))
+            if stop_hit:
+                computed = "STOP_LOSS"
+
+        if not computed:
+            if locked_now:
+                _persist_db()
+            return jsonify(
+                sold=False, locked=locked_now, exit_reason=None,
+                net_pnl_usd=round(net, 2), pnl_pct=round(pnl_pct, 2),
+                current_price=price, currency=currency,
+            )
+
+        # Accept the client-supplied label only if it matches the triggered rule.
+        reason = computed
+        if requested_reason in AUTO_EXIT_REASONS and requested_reason == computed:
+            reason = requested_reason
+
+        saved_token = pm.telegram_token
+        pm.telegram_token = None  # suppress generic message; we send a dedicated one
+        try:
+            trade = pm.execute_sell(market, symbol, price, exit_reason=reason)
+        finally:
+            pm.telegram_token = saved_token
+        if not trade:
+            return jsonify(sold=False, reason="sell_failed", net_pnl_usd=round(net, 2))
+        _send_manual_sell_tg(cfg, trade, price, reason=reason)
+        _persist_db()
+        logger.info(f"AUTO SELL {market} {symbol} @ {price} reason={reason} net={net:+.2f}$")
+        return jsonify(
+            sold=True, exit_reason=reason, pnl=round(trade.pnl, 2),
+            net_pnl_usd=round(net, 2), pnl_pct=round(pnl_pct, 2),
+            current_price=price, currency=currency, locked=locked_now,
+        )
+    finally:
+        _SELL_LOCK.release()
+
+
 @app.route("/api/position/trigger-tp-sell", methods=["POST"])
 def api_trigger_tp_sell():
     data = request.get_json(silent=True) or request.form
@@ -586,7 +712,7 @@ def api_trigger_tp_sell():
             pm.telegram_token = saved_token
         if not trade:
             return jsonify(sold=False, reason="sell_failed")
-        _send_manual_sell_tg(cfg, trade, price)
+        _send_manual_sell_tg(cfg, trade, price, reason="KÂR YAKALA")
         _persist_db()
         logger.info(f"TP switch sell {market} {symbol} @ {price} net={net:+.2f}$")
         return jsonify(sold=True, pnl=round(trade.pnl, 2), net_pnl_usd=round(net, 2))
