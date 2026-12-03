@@ -10,6 +10,7 @@ import requests
 from flask import Flask, render_template_string, request, redirect, url_for, jsonify
 
 from formatting import fmt_price
+import github_sync
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("DASHBOARD")
@@ -371,51 +372,27 @@ def _send_manual_sell_tg(cfg, trade, price, reason="MANUEL SATIŞ"):
         logger.warning(f"Telegram manuel satis bildirimi gonderilemedi: {e}")
 
 
-def _persist_db():
-    """Push the updated trading_bot.db to GitHub main if GITHUB_TOKEN is set.
+def _persist_db(message="Otomatik pozisyon kapatma - trading_bot.db guncellendi"):
+    """Push the updated trading_bot.db to GitHub main via the Contents API.
 
-    Locally (no token) the SQLite write is already on disk, so nothing else is needed.
+    Missing GITHUB_TOKEN logs a warning (never raises); local file stays valid.
     """
-    token = os.environ.get("GITHUB_TOKEN")
-    if not token:
-        return False
     try:
-        def _run(args, env=None):
-            return subprocess.run(args, capture_output=True, text=True, timeout=90,
-                                  cwd=BASE_DIR, env=env)
-
-        remote = (_run(["git", "remote", "get-url", "origin"]).stdout or "").strip()
-        m = re.search(r"github\.com[:/](.+?/.+?)(?:\.git)?$", remote)
-        if not m:
-            logger.warning("GITHUB_TOKEN var ama origin GitHub URL'i bulunamadi.")
-            return False
-        slug = m.group(1)
-        if slug.endswith(".git"):
-            slug = slug[:-4]
-        auth_url = f"https://x-access-token:{token}@github.com/{slug}.git"
-
-        env = os.environ.copy()
-        env.update({
-            "GIT_AUTHOR_NAME": "salma-bot",
-            "GIT_AUTHOR_EMAIL": "bot@users.noreply.github.com",
-            "GIT_COMMITTER_NAME": "salma-bot",
-            "GIT_COMMITTER_EMAIL": "bot@users.noreply.github.com",
-        })
-        _run(["git", "add", "trading_bot.db"], env)
-        _run(["git", "commit", "-m", "Otomatik pozisyon kapatma - trading_bot.db guncellendi"], env)
-        push = _run(["git", "push", auth_url, "HEAD:main"], env)
-        if push.returncode != 0:
-            # Remote likely advanced (hourly scanner). Best-effort rebase + retry.
-            _run(["git", "fetch", auth_url, "main"], env)
-            _run(["git", "rebase", "FETCH_HEAD"], env)
-            push = _run(["git", "push", auth_url, "HEAD:main"], env)
-        if push.returncode == 0:
-            logger.info("trading_bot.db GitHub main'e gonderildi.")
-            return True
-        logger.warning(f"DB push basarisiz: {push.stderr.strip()[:300]}")
+        ok = github_sync.push_db(DB_PATH, message=message)
+        if not ok:
+            logger.warning("trading_bot.db GitHub'a gonderilemedi; yerel dosya guncel.")
+        return ok
     except Exception as e:
         logger.warning(f"DB persist hatasi: {e}")
-    return False
+        return False
+
+
+def _pull_latest_db():
+    """Pull the authoritative DB from GitHub if the last pull is older than 15s."""
+    try:
+        github_sync.pull_if_stale(DB_PATH, max_age_seconds=15)
+    except Exception as e:
+        logger.debug(f"DB pull atlandi: {e}")
 
 
 def _ensure_schema(con):
@@ -435,6 +412,7 @@ def _ensure_schema(con):
 
 @app.route("/")
 def index():
+    _pull_latest_db()
     con = sqlite3.connect(DB_PATH)
     con.row_factory = sqlite3.Row  # Enable column name access
     _ensure_schema(con)
@@ -462,6 +440,7 @@ def close_position():
     if not market or not symbol:
         return redirect(url_for("index"), code=303)
 
+    _pull_latest_db()
     pm, cfg = _get_portfolio()
     if not pm.has_position(market, symbol):
         return redirect(url_for("index"), code=303)
@@ -510,6 +489,7 @@ def api_tp_switch():
     if not market or not symbol:
         return jsonify(ok=False, error="missing_params"), 400
 
+    _pull_latest_db()
     pm, _ = _get_portfolio()
     if not pm.has_position(market, symbol):
         return jsonify(ok=False, error="no_position"), 404
@@ -527,6 +507,7 @@ def _net_pnl_usd(pm, market, pos, price):
 
 @app.route("/api/positions/pnl")
 def api_positions_pnl():
+    _pull_latest_db()
     pm, _ = _get_portfolio()
     out = []
     for market in ("CRYPTO", "BIST"):
@@ -573,6 +554,7 @@ def api_auto_sell():
     if not market or not symbol:
         return jsonify(sold=False, error="missing_params"), 400
 
+    _pull_latest_db()
     # Double-sell protection: one check/close per position at a time.
     if not _SELL_LOCK.acquire(blocking=False):
         return jsonify(sold=False, reason="busy")
@@ -683,6 +665,7 @@ def api_trigger_tp_sell():
     if not market or not symbol:
         return jsonify(sold=False, error="missing_params"), 400
 
+    _pull_latest_db()
     # Double-sell protection: only one close per position, re-checked under lock.
     if not _SELL_LOCK.acquire(blocking=False):
         return jsonify(sold=False, reason="busy")
@@ -721,4 +704,5 @@ def api_trigger_tp_sell():
 
 
 if __name__ == "__main__":
+    github_sync.pull_db(DB_PATH)  # start from the authoritative GitHub copy
     app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 5000)), debug=False)
