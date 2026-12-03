@@ -20,6 +20,10 @@ from formatting import fmt_price
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
+# Fresh-start capital bases (used by the one-off reset / defaults)
+INITIAL_CRYPTO_BALANCE = 2000.0
+INITIAL_BIST_BALANCE = 100000.0
+
 
 @dataclass
 class Trade:
@@ -36,6 +40,7 @@ class Trade:
     balance_after: float
     pnl: float = 0.0
     pnl_pct: float = 0.0
+    exit_reason: str = ""
 
 
 @dataclass
@@ -51,6 +56,9 @@ class Position:
     highest_price: float = 0.0  # For trailing stop
     stop_loss: float = 0.0
     take_profit: float = 0.0
+    breakeven_locked: int = 0
+    tp_switch_enabled: int = 0
+    tp_target_usd: float = 2.0
 
 
 class PortfolioManager:
@@ -162,16 +170,31 @@ class PortfolioManager:
                     stop_loss REAL,
                     take_profit REAL,
                     highest_price REAL DEFAULT 0,
+                    breakeven_locked INTEGER DEFAULT 0,
+                    tp_switch_enabled INTEGER DEFAULT 0,
+                    tp_target_usd REAL DEFAULT 2.0,
                     UNIQUE(market, symbol)
                 )
             ''')
 
-            # Migration: add highest_price column if not exists
+            # Safe migrations (idempotent ALTER TABLE, preserves existing data)
             cursor.execute("PRAGMA table_info(positions)")
-            columns = [row[1] for row in cursor.fetchall()]
-            if 'highest_price' not in columns:
-                cursor.execute('ALTER TABLE positions ADD COLUMN highest_price REAL DEFAULT 0')
-                logger.info("Migrated database: added highest_price column to positions table")
+            pcols = [row[1] for row in cursor.fetchall()]
+            for col, ddl in [
+                ('highest_price', 'ALTER TABLE positions ADD COLUMN highest_price REAL DEFAULT 0'),
+                ('breakeven_locked', 'ALTER TABLE positions ADD COLUMN breakeven_locked INTEGER DEFAULT 0'),
+                ('tp_switch_enabled', 'ALTER TABLE positions ADD COLUMN tp_switch_enabled INTEGER DEFAULT 0'),
+                ('tp_target_usd', 'ALTER TABLE positions ADD COLUMN tp_target_usd REAL DEFAULT 2.0'),
+            ]:
+                if col not in pcols:
+                    cursor.execute(ddl)
+                    logger.info(f"Migrated database: added {col} column to positions table")
+
+            cursor.execute("PRAGMA table_info(trades)")
+            tcols = [row[1] for row in cursor.fetchall()]
+            if 'exit_reason' not in tcols:
+                cursor.execute("ALTER TABLE trades ADD COLUMN exit_reason TEXT")
+                logger.info("Migrated database: added exit_reason column to trades table")
 
             # Daily stats table
             cursor.execute('''
@@ -363,8 +386,9 @@ class PortfolioManager:
         trade_id = self._save_trade(trade)
         trade.id = trade_id
 
-        # Save position
-        self._save_position(market, symbol, quantity, price, stop_loss, take_profit)
+        # Save position (track highest from entry; keep tp/breakeven defaults)
+        self._save_position(market, symbol, quantity, price, stop_loss, take_profit,
+                            highest_price=price)
 
         # Send Telegram notification
         self._send_telegram_notification(trade, pnl=0)
@@ -372,7 +396,8 @@ class PortfolioManager:
         logger.info(f"BUY executed: {symbol} x{quantity} @ {price} (commission: {commission})")
         return trade
 
-    def execute_sell(self, market: str, symbol: str, price: float, quantity: float = None) -> Optional[Trade]:
+    def execute_sell(self, market: str, symbol: str, price: float, quantity: float = None,
+                     exit_reason: str = "") -> Optional[Trade]:
         """Execute a sell order (closes position)."""
         position = self.get_position(market, symbol)
         if not position:
@@ -412,7 +437,8 @@ class PortfolioManager:
             net_amount=net_amount,
             balance_after=self.balances[market]['current_balance'],
             pnl=pnl,
-            pnl_pct=pnl_pct
+            pnl_pct=pnl_pct,
+            exit_reason=exit_reason
         )
 
         trade_id = self._save_trade(trade)
@@ -436,11 +462,11 @@ class PortfolioManager:
             cursor = conn.cursor()
             cursor.execute('''
                 INSERT INTO trades (timestamp, market, symbol, side, quantity, price,
-                                  commission, net_amount, balance_after, pnl, pnl_pct)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                  commission, net_amount, balance_after, pnl, pnl_pct, exit_reason)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ''', (trade.timestamp, trade.market, trade.symbol, trade.side,
                   trade.quantity, trade.price, trade.commission, trade.net_amount,
-                  trade.balance_after, trade.pnl, trade.pnl_pct))
+                  trade.balance_after, trade.pnl, trade.pnl_pct, trade.exit_reason))
             conn.commit()
             return cursor.lastrowid
 
@@ -466,12 +492,31 @@ class PortfolioManager:
             conn.commit()
 
     def update_position_highest_price(self, market: str, symbol: str, highest_price: float):
-        """Update position highest price for trailing stop."""
+        """Persist the highest price seen (for trailing/breakeven tracking)."""
         with sqlite3.connect(self.db_path) as conn:
             cursor = conn.cursor()
             cursor.execute('''
                 UPDATE positions SET highest_price = ? WHERE market = ? AND symbol = ?
             ''', (highest_price, market, symbol))
+            conn.commit()
+
+    def update_position_breakeven(self, market: str, symbol: str, locked: int, stop_price: float):
+        """Persist the breakeven lock flag and the effective stop price."""
+        with sqlite3.connect(self.db_path) as conn:
+            cursor = conn.cursor()
+            cursor.execute('''
+                UPDATE positions SET breakeven_locked = ?, stop_loss = ? WHERE market = ? AND symbol = ?
+            ''', (int(locked), stop_price, market, symbol))
+            conn.commit()
+
+    def update_position_tp_switch(self, market: str, symbol: str, enabled: int, target_usd: float):
+        """Persist the manual 'Kâr Yakala' switch state for a position."""
+        with sqlite3.connect(self.db_path) as conn:
+            cursor = conn.cursor()
+            cursor.execute('''
+                UPDATE positions SET tp_switch_enabled = ?, tp_target_usd = ?
+                WHERE market = ? AND symbol = ?
+            ''', (int(enabled), float(target_usd), market, symbol))
             conn.commit()
 
     def _remove_position(self, market: str, symbol: str):
@@ -486,13 +531,15 @@ class PortfolioManager:
         with sqlite3.connect(self.db_path) as conn:
             cursor = conn.cursor()
             cursor.execute('''
-                SELECT quantity, entry_price, entry_time, stop_loss, take_profit, highest_price
+                SELECT quantity, entry_price, entry_time, stop_loss, take_profit, highest_price,
+                       breakeven_locked, tp_switch_enabled, tp_target_usd
                 FROM positions WHERE market = ? AND symbol = ?
             ''', (market, symbol))
             row = cursor.fetchone()
 
             if row:
-                quantity, entry_price, entry_time, stop_loss, take_profit, highest_price = row
+                (quantity, entry_price, entry_time, stop_loss, take_profit, highest_price,
+                 breakeven_locked, tp_switch_enabled, tp_target_usd) = row
                 return Position(
                     market=market,
                     symbol=symbol,
@@ -503,7 +550,10 @@ class PortfolioManager:
                     unrealized_pnl_pct=0,
                     highest_price=highest_price or 0.0,
                     stop_loss=stop_loss or 0.0,
-                    take_profit=take_profit or 0.0
+                    take_profit=take_profit or 0.0,
+                    breakeven_locked=int(breakeven_locked or 0),
+                    tp_switch_enabled=int(tp_switch_enabled or 0),
+                    tp_target_usd=float(tp_target_usd if tp_target_usd is not None else 2.0)
                 )
         return None
 
@@ -516,14 +566,16 @@ class PortfolioManager:
         with sqlite3.connect(self.db_path) as conn:
             cursor = conn.cursor()
             cursor.execute('''
-                SELECT symbol, quantity, entry_price, entry_time, stop_loss, take_profit, highest_price
+                SELECT symbol, quantity, entry_price, entry_time, stop_loss, take_profit, highest_price,
+                       breakeven_locked, tp_switch_enabled, tp_target_usd
                 FROM positions WHERE market = ?
             ''', (market,))
             rows = cursor.fetchall()
 
             positions = []
             for row in rows:
-                symbol, quantity, entry_price, entry_time, stop_loss, take_profit, highest_price = row
+                (symbol, quantity, entry_price, entry_time, stop_loss, take_profit, highest_price,
+                 breakeven_locked, tp_switch_enabled, tp_target_usd) = row
                 positions.append(Position(
                     market=market,
                     symbol=symbol,
@@ -534,7 +586,10 @@ class PortfolioManager:
                     unrealized_pnl_pct=0,
                     highest_price=highest_price or 0.0,
                     stop_loss=stop_loss or 0.0,
-                    take_profit=take_profit or 0.0
+                    take_profit=take_profit or 0.0,
+                    breakeven_locked=int(breakeven_locked or 0),
+                    tp_switch_enabled=int(tp_switch_enabled or 0),
+                    tp_target_usd=float(tp_target_usd if tp_target_usd is not None else 2.0)
                 ))
             return positions
 

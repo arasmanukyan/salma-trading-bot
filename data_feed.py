@@ -43,10 +43,16 @@ def _get_session() -> "requests.Session":
 # Public Binance market-data mirror (works from region-restricted IPs).
 DATA_API_VISION = "https://data-api.binance.vision/api/v3"
 
-# Stable-coin base pairs to exclude from the tradable universe.
+# Stable-coin / fiat-peg base assets to exclude from the tradable universe.
+# Gold-backed tokens (PAXG, XAUT) are deliberately kept.
 STABLE_USDT_PAIRS = {
-    "USDC/USDT", "FDUSD/USDT", "TUSD/USDT", "USDP/USDT",
-    "EUR/USDT", "BUSD/USDT", "DAI/USDT",
+    "USDC/USDT", "FDUSD/USDT", "TUSD/USDT", "USDP/USDT", "DAI/USDT",
+    "BUSD/USDT", "EUR/USDT", "AEUR/USDT", "USD1/USDT", "RWUSD/USDT",
+    "RLUSD/USDT", "BFUSD/USDT",
+}
+STABLE_BASES = {
+    "USDC", "FDUSD", "TUSD", "USDP", "DAI", "BUSD", "EUR", "AEUR",
+    "USD1", "RWUSD", "RLUSD", "BFUSD", "USDT", "USDE", "PYUSD",
 }
 
 # Leveraged tokens to exclude (e.g. BTCUP/USDT, BTCDOWN/USDT).
@@ -60,7 +66,7 @@ TOKENIZED_STOCK_EXPLICIT = {
     "GOOGLON", "AMZNON", "NVDAON", "METAON", "TSLAON", "QQQON", "SPYON",
     "AAPLON", "MSFTON", "NFLXON", "COINON",
     "TQQQB", "QQQB", "SPYB", "SOXLB", "CRCLB", "NBISB", "NVDAB",
-    "ANTB", "SNDKB", "KORUB",
+    "ANTB", "SNDKB", "KORUB", "SOXSB", "EWYB", "SNXXB",
 }
 US_EQUITY_TICKERS = {
     "NVDA", "AAPL", "TSLA", "MSFT", "AMZN", "GOOGL", "META", "NFLX", "AMD",
@@ -68,7 +74,7 @@ US_EQUITY_TICKERS = {
     "SOXL", "PLTR", "BABA", "DIS", "JPM", "V", "MA", "WMT", "XOM", "AVGO",
     "ORCL", "CRM", "ADBE", "PYPL", "SHOP", "UBER", "LYFT", "SNAP",
     "ARKK", "IWM", "DIA", "VOO", "VTI", "TSM", "BIDU", "NIO", "RIVN", "LCID",
-    "ANT", "SNDK", "KORU",
+    "ANT", "SNDK", "KORU", "SOXS", "EWY", "SNXX",
 }
 
 # Only uppercase ASCII letters/digits are valid bases (excludes e.g. 牛来).
@@ -130,6 +136,10 @@ def filter_binance_usdt_spot(markets: dict, tickers: dict,
         if any(w in sym for w in LEVERAGED_SUBSTRINGS):
             continue
         base = sym.split("/")[0]
+        if base.upper() in STABLE_BASES:
+            continue
+        if len(base) > 3 and base.upper().endswith("USD"):
+            continue
         if not is_ascii_symbol(base) or is_tokenized_stock(base):
             continue
         qv = (tickers.get(sym, {}) or {}).get("quoteVolume") or 0
@@ -207,9 +217,12 @@ class DataFeed:
         tokenized stocks/ETFs (NVDAB, TQQQB, ANTB, SNDKB, KORUB, ...)."""
         if not is_ascii_symbol(base):
             return True
-        if base.upper() in ("USDC", "FDUSD", "TUSD", "USDP", "EUR", "BUSD", "DAI", "USDT"):
-            return True
         b = base.upper()
+        # Stablecoins / fiat pegs (USD1, RWUSD, RLUSD, BFUSD, ...). PAXG/XAUT kept.
+        if b in STABLE_BASES:
+            return True
+        if len(b) > 3 and b.endswith("USD"):
+            return True
         if len(b) > 3 and (b.endswith("UP") or b.endswith("DOWN")
                            or b.endswith("BULL") or b.endswith("BEAR")):
             return True

@@ -73,6 +73,19 @@ class LiveEngine:
         self.sl_cfg = self.strategy_cfg.get("stop_loss", {"type": "ATR", "atr_multiplier": 2.0, "max_pct": 0.05})
         self.ts_cfg = self.strategy_cfg.get("trailing_stop", {"enabled": True, "activation_pct": 0.04, "atr_multiplier": 1.5})
 
+        # Fixed-$ risk rules (crypto USD-based, BIST percent-based)
+        rr = self.strategy_cfg.get("risk_rules", {})
+        self.tp_usd = float(rr.get("tp_usd", 4.0))
+        self.be_usd = float(rr.get("be_usd", 2.0))
+        self.max_loss_usd = float(rr.get("max_loss_usd", 4.0))
+        self.bist_tp_pct = float(rr.get("bist_tp_pct", 0.02))
+        self.bist_be_pct = float(rr.get("bist_be_pct", 0.01))
+        self.bist_stop_pct = float(rr.get("bist_stop_pct", 0.02))
+        self.breakeven_mult = float(rr.get("breakeven_mult", 1.0025))
+        self.entry_max_above_salma = float(rr.get("entry_max_above_salma", 0.035))
+        self.entry_max_rsi = float(rr.get("entry_max_rsi", 68))
+        self._tp_lock = threading.Lock()
+
     def send_tg(self, text):
         if not self.token or not self.chat_id:
             return
@@ -212,6 +225,15 @@ class LiveEngine:
         if not (salma > 0 and close > salma):
             return (False, "")
 
+        # Anti-top-buy guards:
+        #   - do not buy when price is already >3.5% above SALMA (extended)
+        #   - do not buy when RSI > 68 (overbought)
+        if close > salma * (1.0 + self.entry_max_above_salma):
+            return (False, "")
+        rsi = float(latest.get("rsi", 50) or 50)
+        if rsi > self.entry_max_rsi:
+            return (False, "")
+
         return (True, "trf_long_salma_green")
 
     def check_filters(self, latest) -> tuple:
@@ -264,6 +286,71 @@ class LiveEngine:
         ts_mult = self.ts_cfg.get("atr_multiplier", 1.5)
         return highest_price - (atr * ts_mult)
 
+    def evaluate_exit(self, market: str, pos, current_price: float, latest) -> tuple:
+        """Profit-protection exit logic on USD net PnL (percentage rules for BIST).
+
+        Order: manual Kâr Yakala switch -> take profit -> breakeven lock ->
+        breakeven stop -> stop loss -> signal exit (only if not locked).
+        Returns (exit_triggered: bool, reason: str).
+        """
+        pm = self.bot.portfolio
+        qty = float(pos.quantity)
+        entry = float(pos.entry_price)
+        exit_fee = pm.calculate_commission(market, current_price * qty)
+        net_pnl_usd = (current_price - entry) * qty - exit_fee
+        pnl_pct = (current_price - entry) / entry * 100.0
+
+        # Persist the highest price seen for trailing/statistics.
+        highest = max(float(getattr(pos, "highest_price", 0) or 0), current_price, entry)
+        if highest > float(getattr(pos, "highest_price", 0) or 0):
+            pm.update_position_highest_price(market, pos.symbol, highest)
+            pos.highest_price = highest
+
+        is_bist = (market == "BIST")
+        target_usd = float(getattr(pos, "tp_target_usd", 2.0) or 2.0)
+
+        # 0) Dashboard "Hedef Kâr Yakala" switch (per-position target in USD)
+        if int(getattr(pos, "tp_switch_enabled", 0) or 0) == 1 and net_pnl_usd >= target_usd:
+            return True, (f"KÂR YAKALA (net {net_pnl_usd:+.2f}$ >= {target_usd:.2f}$)")
+
+        # 1) Automatic take profit
+        tp_hit = (pnl_pct >= self.bist_tp_pct * 100.0) if is_bist else (net_pnl_usd >= self.tp_usd)
+        if tp_hit:
+            return True, f"TAKE_PROFIT (net {net_pnl_usd:+.2f}$ / {pnl_pct:+.2f}%)"
+
+        # 2) Breakeven lock (moves stop to entry*breakeven_mult permanently)
+        if not int(getattr(pos, "breakeven_locked", 0) or 0):
+            be_hit = (pnl_pct >= self.bist_be_pct * 100.0) if is_bist else (net_pnl_usd >= self.be_usd)
+            if be_hit:
+                be_stop = entry * self.breakeven_mult
+                pm.update_position_breakeven(market, pos.symbol, 1, be_stop)
+                pos.breakeven_locked = 1
+                pos.stop_loss = be_stop
+                log.info(f"[{market}] {pos.symbol} breakeven kilitlendi: stop={be_stop:.8g}")
+
+        # 3) Breakeven stop hit
+        if int(getattr(pos, "breakeven_locked", 0) or 0):
+            be_stop = float(getattr(pos, "stop_loss", 0) or (entry * self.breakeven_mult))
+            if be_stop > 0 and current_price <= be_stop:
+                return True, f"BREAKEVEN_STOP ({fmt_price(be_stop)})"
+
+        # 4) Maximum loss / hard stop
+        stop_hit = ((pnl_pct <= -self.bist_stop_pct * 100.0) if is_bist
+                    else (net_pnl_usd <= -self.max_loss_usd or current_price <= entry * 0.99))
+        if stop_hit:
+            return True, f"STOP_LOSS (net {net_pnl_usd:+.2f}$ / {pnl_pct:+.2f}%)"
+
+        # 5) Signal exit, only while the position is not yet protected by breakeven
+        if not int(getattr(pos, "breakeven_locked", 0) or 0):
+            salma = float(latest.get("salma", 0) or 0)
+            cond = int(latest.get("trf_signal", 0) or 0)
+            if cond == -1:
+                return True, "SIGNAL_EXIT (TRF Short)"
+            if salma > 0 and current_price < salma * 0.995:
+                return True, "SIGNAL_EXIT (close < SALMA)"
+
+        return False, ""
+
     def check_stop_loss_and_signals(self, market: str, symbol: str, df: pd.DataFrame):
         pm = self.bot.portfolio
         # Exclude the still-forming (unclosed) last candle; use only closed bars.
@@ -292,47 +379,9 @@ class LiveEngine:
         # --- MANAGE EXISTING POSITION ---
         if pm.has_position(market, symbol):
             pos = pm.get_position(market, symbol)
-            entry_price = pos.entry_price
-            pnl_ratio = (current_price - entry_price) / entry_price
-            pnl_pct = pnl_ratio * 100
-
-            # Track highest price for trailing stop
-            if not hasattr(pos, 'highest_price') or pos.highest_price < current_price:
-                pos.highest_price = current_price
-
-            # Check trailing stop activation
-            ts_activated = False
-            trailing_stop_price = 0
-            if self.ts_cfg.get("enabled", True):
-                activation_pct = self.ts_cfg.get("activation_pct", 0.04)
-                if pnl_ratio >= activation_pct:
-                    ts_activated = True
-                    trailing_stop_price = self.calculate_trailing_stop(market, pos.highest_price, atr)
-
-            # Determine effective stop loss
-            if ts_activated and trailing_stop_price > 0:
-                effective_sl = trailing_stop_price
-                sl_reason = f"Trailing Stop ({fmt_price(trailing_stop_price)})"
-            else:
-                effective_sl = self.calculate_stop_loss(market, entry_price, atr, pos.highest_price if hasattr(pos, 'highest_price') else None)
-                sl_reason = f"Stop Loss ({fmt_price(effective_sl)})"
-
-            # Check exit conditions
-            exit_triggered = False
-            exit_reason = ""
-
-            # 1. SALMA Green to Red
-            if latest.get("salma_green_to_red", False):
-                exit_triggered = True
-                exit_reason = "SALMA Yeşil->Kırmızı"
-
-            # 2. Stop Loss / Trailing Stop hit
-            elif current_price <= effective_sl:
-                exit_triggered = True
-                exit_reason = sl_reason
-
+            exit_triggered, exit_reason = self.evaluate_exit(market, pos, current_price, latest)
             if exit_triggered:
-                trade = pm.execute_sell(market, symbol, current_price)
+                trade = pm.execute_sell(market, symbol, current_price, exit_reason=exit_reason)
                 if trade:
                     self.send_tg(
                         f"🔴 <b>SATIŞ [{market}] {symbol}</b>\n"
@@ -509,6 +558,52 @@ class LiveEngine:
             f"=== TARAMA TAMAMLANDI (Radar: {len(crypto_watch)} kripto + "
             f"{len(bist_watch)} BIST kayit, {len(self.candidates)} alim adayi) ==="
         )
+
+    def check_positions_only(self):
+        """Lightweight 15-minute pass: only manage already-open positions.
+
+        Exits in a couple of seconds when there is nothing open; otherwise fetches
+        only the open symbols' candles and applies the profit-protection rules.
+        """
+        pm = self.bot.portfolio
+        open_positions = []
+        for mkt in ("CRYPTO", "BIST"):
+            for p in pm.get_open_positions(mkt):
+                open_positions.append((mkt, p))
+        if not open_positions:
+            log.info("Açık pozisyon yok - hızlı kontrol çıkış (işlem yok).")
+            return
+        log.info(f"Açık pozisyon kontrolü başladı: {len(open_positions)} pozisyon")
+        for market, pos in open_positions:
+            try:
+                if market == "BIST":
+                    if not self.is_market_open("BIST"):
+                        continue
+                    df = self.bot.data_feed.fetch_bist_data(pos.symbol)
+                else:
+                    batch = self.bot.data_feed.fetch_crypto_batch([pos.symbol], limit=250)
+                    df = batch.get(pos.symbol) if batch else None
+                    if df is None or df.empty:
+                        df = self.bot.data_feed.fetch_crypto_data(pos.symbol, limit=250)
+                if df is None or len(df) < 3:
+                    continue
+                df = df.iloc[:-1]
+                df = calculate_all_indicators(df, self.bot.salma_params, self.bot.trf_params)
+                latest = df.iloc[-1]
+                current_price = float(latest["close"])
+                exit_triggered, exit_reason = self.evaluate_exit(market, pos, current_price, latest)
+                if exit_triggered:
+                    trade = pm.execute_sell(market, pos.symbol, current_price, exit_reason=exit_reason)
+                    if trade:
+                        self.send_tg(
+                            f"🔴 <b>SATIŞ [{market}] {pos.symbol}</b>\n"
+                            f"Fiyat: {fmt_price(current_price)}\n"
+                            f"Sebep: {exit_reason}\n"
+                            f"K/Z: {trade.pnl:+.2f} ({trade.pnl_pct:+.2f}%)"
+                        )
+            except Exception as e:
+                log.debug(f"{pos.symbol} pozisyon kontrol hatası: {e}")
+                continue
 
     def run_forever(self):
         threading.Thread(target=self.telegram_listener, daemon=True).start()

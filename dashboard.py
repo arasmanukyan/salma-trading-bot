@@ -4,9 +4,10 @@ import json
 import sqlite3
 import logging
 import subprocess
+import threading
 
 import requests
-from flask import Flask, render_template_string, request, redirect, url_for
+from flask import Flask, render_template_string, request, redirect, url_for, jsonify
 
 from formatting import fmt_price
 
@@ -19,6 +20,9 @@ CONFIG_PATH = os.path.join(BASE_DIR, "config.json")
 
 app = Flask(__name__)
 app.add_template_filter(fmt_price, "fmt_price")
+
+# Serialises manual/tp-switch sells so a position cannot be closed twice.
+_SELL_LOCK = threading.Lock()
 
 HTML = """<!doctype html>
 <html lang="tr"><head><meta charset="utf-8">
@@ -44,6 +48,12 @@ th,td{padding:12px 14px;text-align:left;border-bottom:1px solid #21262d;font-siz
 th{background:#1f242c;color:#8b949e;white-space:nowrap}
 .btn-close{background:#da3633;color:#fff;border:0;border-radius:6px;padding:8px 14px;font-size:13px;font-weight:600;cursor:pointer;white-space:nowrap}
 .btn-close:hover{background:#f85149}
+.tp-cell{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.tp-input{width:64px;background:#0d1117;color:#e6edf3;border:1px solid #30363d;border-radius:6px;padding:6px 6px;font-size:13px}
+.btn-tp{background:#1f6feb;color:#fff;border:0;border-radius:6px;padding:7px 10px;font-size:12px;font-weight:700;cursor:pointer;white-space:nowrap}
+.btn-tp.on{background:#238636}
+.btn-tp:hover{filter:brightness(1.15)}
+.tp-hint{color:#8b949e;font-size:11px}
 .lbl-short{display:none}
 form.inline{margin:0}
 @media (max-width:768px){
@@ -70,16 +80,16 @@ form.inline{margin:0}
 }
 </style></head><body>
 <h1>SALMA v3.0 + Twin Range Filter - Canlı Kontrol Paneli</h1>
-<div class="sub">BIST Limit: Maks 3 şlem (100.000 TL) | Kripto Limit: Maks 10 şlem (1.000 $) | Otomatik Yenileme: 30 sn</div>
+<div class="sub">BIST Limit: Maks 3 işlem (100.000 TL) | Kripto Limit: Maks 5 işlem (2.000 $) | Otomatik Yenileme: 30 sn | Canlı fiyat: 15 sn</div>
 <div class="grid">
   <div class="card"><h3>BIST Kasa (TRY)</h3><div class="val">{{ "%.2f"|format(bist_bal) }} TL</div></div>
   <div class="card"><h3>Kripto Kasa (USDT)</h3><div class="val">{{ "%.2f"|format(crypto_bal) }} $</div></div>
   <div class="card"><h3>BIST Açık Pozisyon</h3><div class="val">{{ bist_pos }} / 3</div></div>
-  <div class="card"><h3>Kripto Açık Pozisyon</h3><div class="val">{{ crypto_pos }} / 10</div></div>
+  <div class="card"><h3>Kripto Açık Pozisyon</h3><div class="val">{{ crypto_pos }} / 5</div></div>
 </div>
 <h2>Açık Pozisyonlar</h2>
 <table class="responsive">
-<thead><tr><th>Piyasa</th><th>Sembol</th><th>Miktar</th><th>Giriş Fiyatı</th><th>Güncel Fiyat</th><th>Anlık Kâr/Zarar</th><th>Giriş Zamanı</th><th>İşlem</th></tr></thead>
+<thead><tr><th>Piyasa</th><th>Sembol</th><th>Miktar</th><th>Giriş Fiyatı</th><th>Güncel Fiyat</th><th>Anlık Kâr/Zarar</th><th>Giriş Zamanı</th><th>Hedef Kâr Yakala</th><th>İşlem</th></tr></thead>
 <tbody>
 {% for p in positions %}
 {% set cls = 'pos' if p.pnl_amount >= 0 else 'neg' %}
@@ -90,8 +100,18 @@ form.inline{margin:0}
   <td data-label="Miktar">{{ "%.4f"|format(p.quantity) }}</td>
   <td data-label="Giriş Fiyatı">{{ p.entry_price|fmt_price }}</td>
   <td data-label="Güncel Fiyat">{{ p.current_price|fmt_price }}</td>
-  <td data-label="Anlık Kâr/Zarar" class="{{ cls }}">{{ sign }}{{ "%.2f"|format(p.pnl_amount|abs) }} {{ p.currency }} ({{ sign }}%{{ "%.2f"|format(p.pnl_pct|abs) }})</td>
+  <td data-label="Anlık Kâr/Zarar" class="{{ cls }}" data-pnl-key="{{ p.key }}">{{ sign }}{{ "%.2f"|format(p.pnl_amount|abs) }} {{ p.currency }} ({{ sign }}%{{ "%.2f"|format(p.pnl_pct|abs) }})</td>
   <td data-label="Giriş Zamanı">{{ p.entry_time }}</td>
+  <td data-label="Hedef Kâr Yakala" class="td-tp">
+    <div class="tp-cell">
+      <input class="tp-input" type="number" min="0.1" step="0.5" value="{{ '%.2f'|format(p.tp_target_usd) }}" id="tp-target-{{ loop.index }}" aria-label="Hedef kâr (USD)">
+      <button type="button" class="btn-tp {{ 'on' if p.tp_enabled else '' }}" id="tp-btn-{{ loop.index }}"
+              onclick="toggleTp({{ loop.index }}, '{{ p.market }}', '{{ p.symbol }}', {{ 'false' if p.tp_enabled else 'true' }})">
+        {{ 'Kâr Yakala: AÇIK' if p.tp_enabled else 'Kâr Yakala' }}
+      </button>
+    </div>
+    <div class="tp-hint">Net kâr hedefi ($) — 15 sn kontrol</div>
+  </td>
   <td data-label="İşlem" class="td-action">
     <form class="inline" method="post" action="{{ url_for('close_position') }}" onsubmit="return confirm('{{ p.symbol }} pozisyonunu kapatmak istediginize emin misiniz?');">
       <input type="hidden" name="market" value="{{ p.market }}">
@@ -100,12 +120,12 @@ form.inline{margin:0}
     </form>
   </td>
 </tr>
-{% else %}<tr><td class="td-empty" colspan="8" style="color:#8b949e">Henüz açık pozisyon yok. Tarama devam ediyor...</td></tr>{% endfor %}
+{% else %}<tr><td class="td-empty" colspan="9" style="color:#8b949e">Henüz açık pozisyon yok. Tarama devam ediyor...</td></tr>{% endfor %}
 </tbody>
 </table>
 <h2>İşlem Geçmişi (Alım / Satım)</h2>
 <table class="responsive">
-<thead><tr><th>Piyasa</th><th>Sembol</th><th>İşlem</th><th>Fiyat</th><th>Kâr/Zarar</th><th>Zaman</th></tr></thead>
+<thead><tr><th>Piyasa</th><th>Sembol</th><th>İşlem</th><th>Fiyat</th><th>Kâr/Zarar</th><th>Çıkış Sebebi</th><th>Zaman</th></tr></thead>
 <tbody>
 {% for t in trades %}
 <tr>
@@ -120,9 +140,10 @@ form.inline{margin:0}
   </td>
   <td data-label="Fiyat">{{ t.price|fmt_price }}</td>
   <td data-label="Kâr/Zarar" class="{{ 'pos' if (t.pnl or 0) >= 0 else 'neg' }}">{{ "%.2f"|format(t.pnl or 0) }}</td>
+  <td data-label="Çıkış Sebebi">{{ t.exit_reason or '-' }}</td>
   <td data-label="Zaman">{{ t.timestamp }}</td>
 </tr>
-{% else %}<tr><td class="td-empty" colspan="6" style="color:#8b949e">Henüz tamamlanan işlem kaydı yok.</td></tr>{% endfor %}
+{% else %}<tr><td class="td-empty" colspan="7" style="color:#8b949e">Henüz tamamlanan işlem kaydı yok.</td></tr>{% endfor %}
 </tbody>
 </table>
 <h2>Canlı Trend Radarı (ALIM ADAYI / İZLEMEDE)</h2>
@@ -141,6 +162,52 @@ form.inline{margin:0}
 {% else %}<tr><td class="td-empty" colspan="6" style="color:#8b949e">Bir sonraki taramada en yüksek skorlu pariteler burada listelenecek.</td></tr>{% endfor %}
 </tbody>
 </table>
+<script>
+const TP_PENDING = {};
+async function toggleTp(idx, market, symbol, enable) {
+  const input = document.getElementById('tp-target-' + idx);
+  const target = parseFloat(input && input.value) || 2.0;
+  try {
+    const res = await fetch('/api/position/tp-switch', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({market, symbol, target_usd: target, enabled: enable})
+    });
+    if (res.ok) { location.reload(); return; }
+  } catch (e) {}
+  alert('Kâr Yakala ayarı kaydedilemedi.');
+}
+async function triggerTp(market, symbol) {
+  const key = market + '|' + symbol;
+  if (TP_PENDING[key]) return;
+  TP_PENDING[key] = true;
+  try {
+    const res = await fetch('/api/position/trigger-tp-sell', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({market, symbol})
+    });
+    if (res.ok) { const d = await res.json(); if (d.sold) location.reload(); }
+  } catch (e) {}
+  TP_PENDING[key] = false;
+}
+async function refreshPnl() {
+  try {
+    const res = await fetch('/api/positions/pnl');
+    if (!res.ok) return;
+    const data = await res.json();
+    (data.positions || []).forEach(function(p) {
+      const cell = document.querySelector('[data-pnl-key="' + p.key + '"]');
+      if (cell) {
+        const sign = p.net_pnl_usd >= 0 ? '+' : '-';
+        cell.textContent = sign + Math.abs(p.net_pnl_usd).toFixed(2) + ' ' + p.currency +
+          ' (' + sign + '%' + Math.abs(p.pnl_pct).toFixed(2) + ')';
+        cell.className = p.net_pnl_usd >= 0 ? 'pos' : 'neg';
+      }
+      if (p.tp_enabled && p.net_pnl_usd >= p.tp_target_usd) triggerTp(p.market, p.symbol);
+    });
+  } catch (e) {}
+}
+setInterval(refreshPnl, 15000);
+</script>
 </body></html>"""
 
 
@@ -218,11 +285,15 @@ def _get_portfolio():
     return PortfolioManager(cfg), cfg
 
 
-def _build_positions(rows, currencies):
-    """Enrich open positions with live price and unrealized PnL.
+def _build_positions(rows, currencies, cfg=None):
+    """Enrich open positions with live price, unrealized PnL and TP-switch state.
 
     Falls back to the entry price if a live quote cannot be fetched.
     """
+    commissions = {
+        m: float((cfg or {}).get("markets", {}).get(m, {}).get("commission_rate", 0.001))
+        for m in ("BIST", "CRYPTO")
+    }
     result = []
     for p in rows:
         entry = float(p["entry_price"] or 0)
@@ -242,17 +313,27 @@ def _build_positions(rows, currencies):
         else:
             pnl_amount = 0.0
             pnl_pct = 0.0
+        exit_fee = round(current * qty * commissions.get(p["market"], 0.001), 2)
+        net_pnl_usd = pnl_amount - exit_fee
+
+        keys = p.keys() if hasattr(p, "keys") else []
+        tp_enabled = bool(p["tp_switch_enabled"]) if "tp_switch_enabled" in keys else False
+        tp_target = float(p["tp_target_usd"]) if "tp_target_usd" in keys and p["tp_target_usd"] is not None else 2.0
 
         result.append({
             "market": p["market"],
             "symbol": p["symbol"],
+            "key": f'{p["market"]}|{p["symbol"]}',
             "quantity": qty,
             "entry_price": entry,
             "entry_time": p["entry_time"],
             "current_price": current,
             "pnl_amount": pnl_amount,
             "pnl_pct": pnl_pct,
+            "net_pnl_usd": net_pnl_usd,
             "currency": currencies.get(p["market"], ""),
+            "tp_enabled": tp_enabled,
+            "tp_target_usd": tp_target,
         })
     return result
 
@@ -333,23 +414,41 @@ def _persist_db():
     return False
 
 
+def _ensure_schema(con):
+    """Make sure TP-switch / exit-reason columns exist for older DB files."""
+    for ddl in (
+        "ALTER TABLE positions ADD COLUMN breakeven_locked INTEGER DEFAULT 0",
+        "ALTER TABLE positions ADD COLUMN tp_switch_enabled INTEGER DEFAULT 0",
+        "ALTER TABLE positions ADD COLUMN tp_target_usd REAL DEFAULT 2.0",
+        "ALTER TABLE trades ADD COLUMN exit_reason TEXT DEFAULT ''",
+    ):
+        try:
+            con.execute(ddl)
+        except sqlite3.OperationalError:
+            pass
+    con.commit()
+
+
 @app.route("/")
 def index():
     con = sqlite3.connect(DB_PATH)
     con.row_factory = sqlite3.Row  # Enable column name access
+    _ensure_schema(con)
+    cfg = _load_config()
     cur = con.cursor()
     bal_rows = cur.execute("SELECT market, currency, current_balance FROM balances").fetchall()
     bals = {r["market"]: r["current_balance"] for r in bal_rows}
     currencies = {r["market"]: r["currency"] for r in bal_rows}
     raw_positions = cur.execute("SELECT * FROM positions").fetchall()
-    trades = cur.execute("SELECT * FROM trades ORDER BY id DESC LIMIT 30").fetchall()
+    trade_rows = cur.execute("SELECT * FROM trades ORDER BY id DESC LIMIT 30").fetchall()
+    trades = [dict(r) for r in trade_rows]
     radar = cur.execute("SELECT * FROM radar").fetchall()
     con.close()
 
-    positions = _build_positions(raw_positions, currencies)
+    positions = _build_positions(raw_positions, currencies, cfg)
     bist_pos = sum(1 for p in positions if p["market"] == "BIST")
     crypto_pos = sum(1 for p in positions if p["market"] == "CRYPTO")
-    return render_template_string(HTML, bist_bal=bals.get("BIST", 100000.0), crypto_bal=bals.get("CRYPTO", 1000.0), bist_pos=bist_pos, crypto_pos=crypto_pos, positions=positions, trades=trades, radar=radar)
+    return render_template_string(HTML, bist_bal=bals.get("BIST", 100000.0), crypto_bal=bals.get("CRYPTO", 2000.0), bist_pos=bist_pos, crypto_pos=crypto_pos, positions=positions, trades=trades, radar=radar)
 
 
 @app.route("/close_position", methods=["POST"])
@@ -376,18 +475,123 @@ def close_position():
         return redirect(url_for("index"), code=303)
 
     # Suppress PortfolioManager's generic Telegram message; we send a dedicated one.
-    saved_token = pm.telegram_token
-    pm.telegram_token = None
-    try:
-        trade = pm.execute_sell(market, symbol, price)
-    finally:
-        pm.telegram_token = saved_token
+    # Serialise with the TP-switch endpoint so a position cannot be closed twice.
+    with _SELL_LOCK:
+        if not pm.has_position(market, symbol):
+            return redirect(url_for("index"), code=303)
+        saved_token = pm.telegram_token
+        pm.telegram_token = None
+        try:
+            trade = pm.execute_sell(market, symbol, price, exit_reason="MANUAL_CLOSE")
+        finally:
+            pm.telegram_token = saved_token
 
     if trade:
         _send_manual_sell_tg(cfg, trade, price)
         _persist_db()
 
     return redirect(url_for("index"), code=303)
+
+
+@app.route("/api/position/tp-switch", methods=["POST"])
+def api_tp_switch():
+    data = request.get_json(silent=True) or request.form
+    market = (data.get("market") or "").strip().upper()
+    symbol = (data.get("symbol") or "").strip()
+    try:
+        target = max(0.1, float(data.get("target_usd") or 2.0))
+    except (TypeError, ValueError):
+        target = 2.0
+    enabled = 1 if str(data.get("enabled")).strip().lower() in ("1", "true", "on", "yes") else 0
+    if not market or not symbol:
+        return jsonify(ok=False, error="missing_params"), 400
+
+    pm, _ = _get_portfolio()
+    if not pm.has_position(market, symbol):
+        return jsonify(ok=False, error="no_position"), 404
+    pm.update_position_tp_switch(market, symbol, enabled, target)
+    _persist_db()
+    logger.info(f"TP switch {market} {symbol}: enabled={enabled} target={target:.2f}$")
+    return jsonify(ok=True, enabled=enabled, target_usd=target)
+
+
+def _net_pnl_usd(pm, market, pos, price):
+    qty = float(pos.quantity)
+    fee = pm.calculate_commission(market, price * qty)
+    return (price - float(pos.entry_price)) * qty - fee
+
+
+@app.route("/api/positions/pnl")
+def api_positions_pnl():
+    pm, _ = _get_portfolio()
+    out = []
+    for market in ("CRYPTO", "BIST"):
+        for pos in pm.get_open_positions(market):
+            try:
+                price = _get_live_price(market, pos.symbol)
+            except Exception:
+                price = None
+            if price is None or price <= 0:
+                price = float(pos.entry_price)
+            entry = float(pos.entry_price)
+            net = _net_pnl_usd(pm, market, pos, price)
+            out.append({
+                "market": market,
+                "symbol": pos.symbol,
+                "key": f"{market}|{pos.symbol}",
+                "current_price": price,
+                "net_pnl_usd": round(net, 2),
+                "pnl_pct": round((price - entry) / entry * 100, 2) if entry > 0 else 0.0,
+                "currency": "TRY" if market == "BIST" else "USDT",
+                "tp_enabled": bool(int(pos.tp_switch_enabled or 0)),
+                "tp_target_usd": float(pos.tp_target_usd or 2.0),
+            })
+    return jsonify(positions=out)
+
+
+@app.route("/api/position/trigger-tp-sell", methods=["POST"])
+def api_trigger_tp_sell():
+    data = request.get_json(silent=True) or request.form
+    market = (data.get("market") or "").strip().upper()
+    symbol = (data.get("symbol") or "").strip()
+    if not market or not symbol:
+        return jsonify(sold=False, error="missing_params"), 400
+
+    # Double-sell protection: only one close per position, re-checked under lock.
+    if not _SELL_LOCK.acquire(blocking=False):
+        return jsonify(sold=False, reason="busy")
+    try:
+        pm, cfg = _get_portfolio()
+        pos = pm.get_position(market, symbol)
+        if pos is None:
+            return jsonify(sold=False, reason="no_position")
+        if not int(pos.tp_switch_enabled or 0):
+            return jsonify(sold=False, reason="switch_off")
+        try:
+            price = _get_live_price(market, symbol)
+        except Exception:
+            price = None
+        if price is None or price <= 0:
+            return jsonify(sold=False, reason="no_price")
+        net = _net_pnl_usd(pm, market, pos, price)
+        target = float(pos.tp_target_usd or 2.0)
+        if net < target:
+            return jsonify(sold=False, reason="below_target", net_pnl_usd=round(net, 2))
+
+        saved_token = pm.telegram_token
+        pm.telegram_token = None  # suppress generic message; send dedicated one
+        try:
+            trade = pm.execute_sell(market, symbol, price, exit_reason="MANUAL_TP_SWITCH")
+        finally:
+            pm.telegram_token = saved_token
+        if not trade:
+            return jsonify(sold=False, reason="sell_failed")
+        _send_manual_sell_tg(cfg, trade, price)
+        _persist_db()
+        logger.info(f"TP switch sell {market} {symbol} @ {price} net={net:+.2f}$")
+        return jsonify(sold=True, pnl=round(trade.pnl, 2), net_pnl_usd=round(net, 2))
+    finally:
+        _SELL_LOCK.release()
 
 
 if __name__ == "__main__":
