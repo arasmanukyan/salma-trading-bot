@@ -10,6 +10,7 @@ import requests
 from flask import Flask, render_template_string, request, redirect, url_for, jsonify
 
 from formatting import fmt_price
+from exit_rules import evaluate_position_exit
 import github_sync
 
 logging.basicConfig(level=logging.INFO)
@@ -573,56 +574,31 @@ def api_auto_sell():
         entry = float(pos.entry_price)
         qty = float(pos.quantity)
         fee = pm.calculate_commission(market, price * qty)
-        net = (price - entry) * qty - fee
-        pnl_pct = (price - entry) / entry * 100.0 if entry > 0 else 0.0
-        is_bist = (market == "BIST")
-        currency = "TRY" if is_bist else "USDT"
+        currency = "TRY" if market == "BIST" else "USDT"
 
-        rr = cfg.get("strategy", {}).get("risk_rules", {})
-        tp_usd = float(rr.get("tp_usd", 4.0))
-        be_usd = float(rr.get("be_usd", 2.0))
-        max_loss = float(rr.get("max_loss_usd", 4.0))
-        bist_tp = float(rr.get("bist_tp_pct", 0.02))
-        bist_be = float(rr.get("bist_be_pct", 0.01))
-        bist_stop = float(rr.get("bist_stop_pct", 0.02))
-        be_mult = float(rr.get("breakeven_mult", 1.0025))
-        target = float(pos.tp_target_usd or 2.0)
-        locked = int(pos.breakeven_locked or 0)
+        # Same shared rules as LiveEngine.evaluate_exit.
+        res = evaluate_position_exit(
+            market, entry, qty, price, fee,
+            tp_switch_enabled=getattr(pos, "tp_switch_enabled", 0),
+            tp_target_usd=getattr(pos, "tp_target_usd", 2.0),
+            breakeven_locked=getattr(pos, "breakeven_locked", 0),
+            stop_loss=getattr(pos, "stop_loss", 0) or 0,
+            risk_rules=cfg.get("strategy", {}).get("risk_rules", {}),
+        )
+        net = res["net_pnl_usd"]
+        pnl_pct = res["pnl_pct"]
 
-        computed = ""
-        # 1) Manual "Kâr Yakala" switch
-        if int(pos.tp_switch_enabled or 0) == 1 and net >= target:
-            computed = "MANUAL_TP_SWITCH"
-        # 2) Automatic take profit
-        elif (pnl_pct >= bist_tp * 100.0) if is_bist else (net >= tp_usd):
-            computed = "TAKE_PROFIT"
-
-        # 3) Breakeven lock (persist even when there is no exit)
+        # Persist a fresh breakeven lock even when there is no exit.
         locked_now = False
-        if not locked:
-            be_hit = (pnl_pct >= bist_be * 100.0) if is_bist else (net >= be_usd)
-            if be_hit:
-                be_stop = entry * be_mult
-                pm.update_position_breakeven(market, symbol, 1, be_stop)
-                pos.breakeven_locked = 1
-                pos.stop_loss = be_stop
-                locked = 1
-                locked_now = True
-                logger.info(f"Breakeven kilitlendi: {market} {symbol} stop={be_stop:.8g}")
+        if res["lock_breakeven"]:
+            be_stop = res["breakeven_stop"]
+            pm.update_position_breakeven(market, symbol, 1, be_stop)
+            pos.breakeven_locked = 1
+            pos.stop_loss = be_stop
+            locked_now = True
+            logger.info(f"Breakeven kilitlendi: {market} {symbol} stop={be_stop:.8g}")
 
-        # 4) Breakeven stop hit
-        if not computed and locked:
-            be_stop = float(pos.stop_loss or (entry * be_mult))
-            if be_stop > 0 and price <= be_stop:
-                computed = "BREAKEVEN_STOP"
-
-        # 5) Maximum loss / hard stop
-        if not computed:
-            stop_hit = ((pnl_pct <= -bist_stop * 100.0) if is_bist
-                        else (net <= -max_loss or price <= entry * 0.99))
-            if stop_hit:
-                computed = "STOP_LOSS"
-
+        computed = res["reason"] if res["sell"] else ""
         if not computed:
             if locked_now:
                 _persist_db()

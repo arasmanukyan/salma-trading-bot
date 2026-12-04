@@ -295,15 +295,28 @@ class PortfolioManager:
         return float(ps.get(market, {}).get('max_position_pct', ps.get('max_position_pct', 0.1)))
 
     def calculate_position_size(self, market: str, price: float) -> float:
-        """Dynamic fixed slice = current total portfolio value / max_positions.
+        """Position size: crypto is a fixed 400 USDT slice; BIST stays dynamic.
 
-        Never exceeds available cash per free slot nor the per-market max-size
-        cap (so ``can_open_position`` can never reject it due to rounding).
+        Crypto uses exactly ``fixed_position_usd`` (400) whenever the free cash
+        covers it (fee-safe), otherwise the remaining cash, and refuses sizes
+        below ``min_position_usd`` (50) so tiny 210-270$ slices cannot happen.
         """
         if price is None or price <= 0:
             return 0.0
-        max_pos = max(1, self.market_max_positions(market))
+        mcfg = self.markets.get(market, {})
         cash = self.get_balance(market)
+
+        if market.upper() == 'CRYPTO':
+            target = float(mcfg.get('fixed_position_usd', 400.0))
+            min_usd = float(mcfg.get('min_position_usd', 50.0))
+            rate = float(mcfg.get('commission_rate', 0.001))
+            # Keep the fee (plus rounding headroom) inside the cash on the last slot.
+            usable = min(target, cash / (1.0 + rate * 1.05))
+            if usable < min_usd:
+                return 0.0
+            return round(usable / price, 6)
+
+        max_pos = max(1, self.market_max_positions(market))
         total_value = self.get_market_total_value(market)
         open_cnt = len(self.get_open_positions(market))
         free_slots = max(1, max_pos - open_cnt)
@@ -345,11 +358,20 @@ class PortfolioManager:
         if current_positions >= max_positions:
             return False, f"Max positions ({max_positions}) reached"
 
-        # Check max position size (per market, with 0.5% tolerance for rounding)
-        max_pct = self.market_max_position_pct(market)
-        max_allowed = balance * max_pct
-        if cost > max_allowed * 1.005:
-            return False, f"Position size {cost:.2f} exceeds max {max_pct*100}% of balance ({max_allowed:.2f})"
+        # Check max position size: crypto is capped at its fixed 400$ slice,
+        # BIST keeps the per-market percentage cap.
+        mcfg = self.markets.get(market, {})
+        fixed_target = mcfg.get('fixed_position_usd')
+        if fixed_target:
+            max_allowed = float(fixed_target) * 1.01
+            if cost > max_allowed:
+                return False, (f"Position size {cost:.2f} exceeds fixed slice "
+                               f"{float(fixed_target):.2f}")
+        else:
+            max_pct = self.market_max_position_pct(market)
+            max_allowed = balance * max_pct
+            if cost > max_allowed * 1.005:
+                return False, f"Position size {cost:.2f} exceeds max {max_pct*100}% of balance ({max_allowed:.2f})"
 
         return True, "OK"
 

@@ -60,6 +60,8 @@
       "scan_all": true,
       "max_positions": 5,
       "fixed_position_slices": 5,
+      "fixed_position_usd": 400.0,
+      "min_position_usd": 50.0,
       "max_position_pct": 0.2,
       "trading_hours": {
         "start": "00:00",
@@ -126,14 +128,18 @@
     },
     "risk_rules": {
       "tp_usd": 4.0,
-      "be_usd": 2.0,
-      "max_loss_usd": 4.0,
+      "be_usd": 2.5,
+      "max_loss_usd": 8.8,
       "bist_tp_pct": 0.02,
       "bist_be_pct": 0.01,
       "bist_stop_pct": 0.02,
+      "crypto_tp_pct": 0.012,
+      "crypto_be_pct": 0.0075,
+      "crypto_stop_pct": 0.022,
       "breakeven_mult": 1.0025,
-      "entry_max_above_salma": 0.035,
-      "entry_max_rsi": 68
+      "entry_max_above_salma": 0.018,
+      "entry_min_rsi": 45,
+      "entry_max_rsi": 62
     },
     "stop_loss": {
       "type": "ATR",

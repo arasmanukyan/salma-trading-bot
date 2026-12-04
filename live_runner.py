@@ -4,6 +4,7 @@ import ccxt, yfinance as yf, pandas as pd
 from bot import TradingBot
 from indicators import calculate_all_indicators
 from formatting import fmt_price
+from exit_rules import evaluate_position_exit
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(message)s")
 log = logging.getLogger("LIVE_BOT")
@@ -76,14 +77,18 @@ class LiveEngine:
         # Fixed-$ risk rules (crypto USD-based, BIST percent-based)
         rr = self.strategy_cfg.get("risk_rules", {})
         self.tp_usd = float(rr.get("tp_usd", 4.0))
-        self.be_usd = float(rr.get("be_usd", 2.0))
-        self.max_loss_usd = float(rr.get("max_loss_usd", 4.0))
+        self.be_usd = float(rr.get("be_usd", 2.5))
+        self.max_loss_usd = float(rr.get("max_loss_usd", 8.8))
         self.bist_tp_pct = float(rr.get("bist_tp_pct", 0.02))
         self.bist_be_pct = float(rr.get("bist_be_pct", 0.01))
         self.bist_stop_pct = float(rr.get("bist_stop_pct", 0.02))
+        self.crypto_tp_pct = float(rr.get("crypto_tp_pct", 0.012))
+        self.crypto_be_pct = float(rr.get("crypto_be_pct", 0.0075))
+        self.crypto_stop_pct = float(rr.get("crypto_stop_pct", 0.022))
         self.breakeven_mult = float(rr.get("breakeven_mult", 1.0025))
-        self.entry_max_above_salma = float(rr.get("entry_max_above_salma", 0.035))
-        self.entry_max_rsi = float(rr.get("entry_max_rsi", 68))
+        self.entry_max_above_salma = float(rr.get("entry_max_above_salma", 0.018))
+        self.entry_min_rsi = float(rr.get("entry_min_rsi", 45))
+        self.entry_max_rsi = float(rr.get("entry_max_rsi", 62))
         self._tp_lock = threading.Lock()
 
     def send_tg(self, text):
@@ -225,13 +230,13 @@ class LiveEngine:
         if not (salma > 0 and close > salma):
             return (False, "")
 
-        # Anti-top-buy guards:
-        #   - do not buy when price is already >3.5% above SALMA (extended)
-        #   - do not buy when RSI > 68 (overbought)
+        # Entry quality guards:
+        #   - price must not be extended far above SALMA (close <= salma*1.018)
+        #   - RSI must sit in the healthy 45..62 band (no top buying)
         if close > salma * (1.0 + self.entry_max_above_salma):
             return (False, "")
         rsi = float(latest.get("rsi", 50) or 50)
-        if rsi > self.entry_max_rsi:
+        if rsi < self.entry_min_rsi or rsi > self.entry_max_rsi:
             return (False, "")
 
         return (True, "trf_long_salma_green")
@@ -287,9 +292,9 @@ class LiveEngine:
         return highest_price - (atr * ts_mult)
 
     def evaluate_exit(self, market: str, pos, current_price: float, latest) -> tuple:
-        """Profit-protection exit logic on USD net PnL (percentage rules for BIST).
+        """Profit-protection exits shared with the dashboard 15s loop.
 
-        Order: manual Kâr Yakala switch -> take profit -> breakeven lock ->
+        Order: Kâr Yakala switch -> take profit -> breakeven lock ->
         breakeven stop -> stop loss -> signal exit (only if not locked).
         Returns (exit_triggered: bool, reason: str).
         """
@@ -297,8 +302,6 @@ class LiveEngine:
         qty = float(pos.quantity)
         entry = float(pos.entry_price)
         exit_fee = pm.calculate_commission(market, current_price * qty)
-        net_pnl_usd = (current_price - entry) * qty - exit_fee
-        pnl_pct = (current_price - entry) / entry * 100.0
 
         # Persist the highest price seen for trailing/statistics.
         highest = max(float(getattr(pos, "highest_price", 0) or 0), current_price, entry)
@@ -306,47 +309,45 @@ class LiveEngine:
             pm.update_position_highest_price(market, pos.symbol, highest)
             pos.highest_price = highest
 
-        is_bist = (market == "BIST")
-        target_usd = float(getattr(pos, "tp_target_usd", 2.0) or 2.0)
+        res = evaluate_position_exit(
+            market, entry, qty, current_price, exit_fee,
+            tp_switch_enabled=getattr(pos, "tp_switch_enabled", 0),
+            tp_target_usd=getattr(pos, "tp_target_usd", 2.0),
+            breakeven_locked=getattr(pos, "breakeven_locked", 0),
+            stop_loss=getattr(pos, "stop_loss", 0) or 0,
+            risk_rules=self.strategy_cfg.get("risk_rules", {}),
+        )
 
-        # 0) Dashboard "Hedef Kâr Yakala" switch (per-position target in USD)
-        if int(getattr(pos, "tp_switch_enabled", 0) or 0) == 1 and net_pnl_usd >= target_usd:
-            return True, (f"KÂR YAKALA (net {net_pnl_usd:+.2f}$ >= {target_usd:.2f}$)")
+        # Persist a fresh breakeven lock before anything else.
+        if res["lock_breakeven"]:
+            be_stop = res["breakeven_stop"]
+            pm.update_position_breakeven(market, pos.symbol, 1, be_stop)
+            pos.breakeven_locked = 1
+            pos.stop_loss = be_stop
+            log.info(f"[{market}] {pos.symbol} breakeven kilitlendi: stop={be_stop:.8g}")
 
-        # 1) Automatic take profit
-        tp_hit = (pnl_pct >= self.bist_tp_pct * 100.0) if is_bist else (net_pnl_usd >= self.tp_usd)
-        if tp_hit:
-            return True, f"TAKE_PROFIT (net {net_pnl_usd:+.2f}$ / {pnl_pct:+.2f}%)"
+        net = res["net_pnl_usd"]
+        pct = res["pnl_pct"]
+        if res["sell"]:
+            reason = res["reason"]
+            if reason == "TAKE_PROFIT":
+                return True, f"TAKE_PROFIT (net {net:+.2f}$ / {pct:+.2f}%)"
+            if reason == "BREAKEVEN_STOP":
+                return True, f"BREAKEVEN_STOP ({fmt_price(entry * self.breakeven_mult)})"
+            if reason == "STOP_LOSS":
+                return True, f"STOP_LOSS (net {net:+.2f}$ / {pct:+.2f}%)"
+            if reason == "MANUAL_TP_SWITCH":
+                target_usd = float(getattr(pos, "tp_target_usd", 2.0) or 2.0)
+                return True, f"KÂR YAKALA (net {net:+.2f}$ >= {target_usd:.2f}$)"
+            return True, reason
 
-        # 2) Breakeven lock (moves stop to entry*breakeven_mult permanently)
-        if not int(getattr(pos, "breakeven_locked", 0) or 0):
-            be_hit = (pnl_pct >= self.bist_be_pct * 100.0) if is_bist else (net_pnl_usd >= self.be_usd)
-            if be_hit:
-                be_stop = entry * self.breakeven_mult
-                pm.update_position_breakeven(market, pos.symbol, 1, be_stop)
-                pos.breakeven_locked = 1
-                pos.stop_loss = be_stop
-                log.info(f"[{market}] {pos.symbol} breakeven kilitlendi: stop={be_stop:.8g}")
-
-        # 3) Breakeven stop hit
-        if int(getattr(pos, "breakeven_locked", 0) or 0):
-            be_stop = float(getattr(pos, "stop_loss", 0) or (entry * self.breakeven_mult))
-            if be_stop > 0 and current_price <= be_stop:
-                return True, f"BREAKEVEN_STOP ({fmt_price(be_stop)})"
-
-        # 4) Maximum loss / hard stop
-        stop_hit = ((pnl_pct <= -self.bist_stop_pct * 100.0) if is_bist
-                    else (net_pnl_usd <= -self.max_loss_usd or current_price <= entry * 0.99))
-        if stop_hit:
-            return True, f"STOP_LOSS (net {net_pnl_usd:+.2f}$ / {pnl_pct:+.2f}%)"
-
-        # 5) Signal exit, only while the position is not yet protected by breakeven
+        # Signal exit, only while the position is not yet protected by breakeven.
         if not int(getattr(pos, "breakeven_locked", 0) or 0):
             salma = float(latest.get("salma", 0) or 0)
             cond = int(latest.get("trf_signal", 0) or 0)
             if cond == -1:
                 return True, "SIGNAL_EXIT (TRF Short)"
-            if salma > 0 and current_price < salma * 0.995:
+            if salma > 0 and current_price < salma * 0.992:
                 return True, "SIGNAL_EXIT (close < SALMA)"
 
         return False, ""
