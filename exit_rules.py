@@ -8,7 +8,7 @@ Order:
   2. take profit   (crypto: net >= +4$ OR price >= entry*1.012; BIST: +2.0%)
   3. breakeven lock (crypto: net >= +2.5$ OR price >= entry*1.0075; BIST: +1.0%)
   4. breakeven stop (price <= entry*1.0025 once locked)
-  5. stop loss      (crypto: price <= entry*0.978; BIST: -2.0%)
+  5. stop loss      (crypto: price <= entry*0.978; BIST: -5.0%)
 """
 
 
@@ -30,7 +30,7 @@ def evaluate_position_exit(market, entry_price, quantity, current_price, exit_fe
     if is_bist:
         tp_pct = float(rr.get("bist_tp_pct", 0.02))
         be_pct = float(rr.get("bist_be_pct", 0.01))
-        stop_pct = float(rr.get("bist_stop_pct", 0.02))
+        stop_pct = float(rr.get("bist_stop_pct", 0.05))
         tp_usd = None
         be_usd = None
     else:

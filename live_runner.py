@@ -81,7 +81,7 @@ class LiveEngine:
         self.max_loss_usd = float(rr.get("max_loss_usd", 8.8))
         self.bist_tp_pct = float(rr.get("bist_tp_pct", 0.02))
         self.bist_be_pct = float(rr.get("bist_be_pct", 0.01))
-        self.bist_stop_pct = float(rr.get("bist_stop_pct", 0.02))
+        self.bist_stop_pct = float(rr.get("bist_stop_pct", 0.05))
         self.crypto_tp_pct = float(rr.get("crypto_tp_pct", 0.012))
         self.crypto_be_pct = float(rr.get("crypto_be_pct", 0.0075))
         self.crypto_stop_pct = float(rr.get("crypto_stop_pct", 0.022))

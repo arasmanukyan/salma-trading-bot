@@ -132,7 +132,7 @@
       "max_loss_usd": 8.8,
       "bist_tp_pct": 0.02,
       "bist_be_pct": 0.01,
-      "bist_stop_pct": 0.02,
+      "bist_stop_pct": 0.05,
       "crypto_tp_pct": 0.012,
       "crypto_be_pct": 0.0075,
       "crypto_stop_pct": 0.022,
