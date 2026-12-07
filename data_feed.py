@@ -581,18 +581,141 @@ class DataFeed:
             except Exception as e:
                 logger.warning(f"Futures ccxt universe hatasi: {e}")
 
+        if not rows:
+            # Second fallback: Bybit linear perpetual instruments.
+            try:
+                bybit_syms = self._bybit_futures_symbols(top_n)
+                rows = [(sym, top_n - i) for i, sym in enumerate(bybit_syms)]
+                if rows:
+                    logger.warning("Futures evreni Bybit listesinden alindi.")
+            except Exception as e:
+                logger.warning(f"Futures Bybit universe hatasi: {e}")
+
+        if not rows:
+            # Last resort: Binance Spot universe (data fallback also uses spot candles).
+            try:
+                spot_syms = self.fetch_binance_usdt_symbols(min_vol_usdt, top_n)
+                rows = [(sym, top_n - i) for i, sym in enumerate(spot_syms)]
+                if rows:
+                    logger.warning("Futures evreni Binance Spot listesinden alindi (fallback).")
+            except Exception as e:
+                logger.warning(f"Futures spot universe fallback hatasi: {e}")
+
+        rows.sort(key=lambda x: x[1], reverse=True)
+        return [sym for sym, _ in rows[:top_n]]
+
+    def _bybit_futures_klines(self, symbol: str, limit: int = 250) -> pd.DataFrame:
+        """Bybit linear-perpetual public klines (fallback for blocked Binance)."""
+        try:
+            interval = {"5m": "5", "15m": "15", "1h": "60",
+                        "4h": "240", "1d": "D"}.get(self.timeframe, "60")
+            r = _get_session().get(
+                "https://api.bybit.com/v5/market/kline",
+                params={"category": "linear", "symbol": symbol.replace("/", ""),
+                        "interval": interval, "limit": int(limit)},
+                timeout=10,
+            )
+            if r.ok:
+                rows = (r.json().get("result") or {}).get("list") or []
+                ohlcv = [[int(x[0]), float(x[1]), float(x[2]), float(x[3]),
+                          float(x[4]), float(x[5])] for x in reversed(rows)]
+                if ohlcv:
+                    return self._ohlcv_to_df(ohlcv, self.timezone)
+        except Exception as e:
+            logger.debug(f"Bybit futures kline hatasi ({symbol}): {e}")
+        return pd.DataFrame()
+
+    def _okx_futures_klines(self, symbol: str, limit: int = 250) -> pd.DataFrame:
+        """OKX USDT swap public candles (second fallback)."""
+        try:
+            base, quote = symbol.split("/")
+            inst = f"{base}-{quote}-SWAP"
+            bar = {"5m": "5m", "15m": "15m", "1h": "1H",
+                   "4h": "4H", "1d": "1D"}.get(self.timeframe, "1H")
+            r = _get_session().get(
+                "https://www.okx.com/api/v5/market/candles",
+                params={"instId": inst, "bar": bar, "limit": int(limit)},
+                timeout=10,
+            )
+            if r.ok:
+                rows = (r.json() or {}).get("data") or []
+                ohlcv = [[int(x[0]), float(x[1]), float(x[2]), float(x[3]),
+                          float(x[4]), float(x[5])] for x in reversed(rows)]
+                if ohlcv:
+                    return self._ohlcv_to_df(ohlcv, self.timezone)
+        except Exception as e:
+            logger.debug(f"OKX futures kline hatasi ({symbol}): {e}")
+        return pd.DataFrame()
+
+    def _bybit_futures_symbols(self, top_n: int) -> List[str]:
+        """Bybit linear USDT perpetual universe sorted by 24h turnover."""
+        rows = []
+        try:
+            r = _get_session().get(
+                "https://api.bybit.com/v5/market/instruments-info",
+                params={"category": "linear"}, timeout=10)
+            info = (r.json().get("result") or {}).get("list") or [] if r.ok else []
+            vol = {}
+            r2 = _get_session().get("https://api.bybit.com/v5/market/tickers",
+                                    params={"category": "linear"}, timeout=10)
+            if r2.ok:
+                for t in (r2.json().get("result") or {}).get("list") or []:
+                    try:
+                        vol[t["symbol"]] = float(t.get("turnover24h") or 0)
+                    except Exception:
+                        continue
+            for s in info:
+                if s.get("quoteCoin") != "USDT":
+                    continue
+                if s.get("status") != "Trading":
+                    continue
+                base = s.get("baseCoin", "")
+                if not base or self._is_excluded_usdt(base):
+                    continue
+                rows.append((f"{base}/USDT", vol.get(s.get("symbol"), 0)))
+        except Exception as e:
+            logger.debug(f"Bybit futures universe hatasi: {e}")
         rows.sort(key=lambda x: x[1], reverse=True)
         return [sym for sym, _ in rows[:top_n]]
 
     def _fetch_futures_ohlcv(self, symbol: str, limit: int = 250) -> pd.DataFrame:
-        """OHLCV via ccxt.binanceusdm (USDT-M perpetual)."""
+        """OHLCV via ccxt.binanceusdm with spot -> Bybit -> OKX fallbacks."""
+        # 1) Binance USDⓈ-M via ccxt
         try:
             ex = self._binanceusdm_exchange()
             ohlcv = ex.fetch_ohlcv(symbol, timeframe=self.timeframe, limit=int(limit))
             if ohlcv:
                 return self._ohlcv_to_df(ohlcv, self.timezone)
         except Exception as e:
-            logger.debug(f"Futures OHLCV hatasi ({symbol}): {e}")
+            logger.debug(f"binanceusdm OHLCV hatasi ({symbol}): {e}")
+
+        # 2) Binance Spot mirror (works on region-restricted IPs)
+        try:
+            df = self._binance_klines_rest(symbol, limit)
+            if df is not None and not df.empty:
+                logger.info(f"Futures verisi {symbol} icin Binance Spot yedeginden alindi.")
+                return df
+        except Exception:
+            pass
+
+        # 3) Bybit linear perpetual
+        try:
+            df = self._bybit_futures_klines(symbol, limit)
+            if df is not None and not df.empty:
+                logger.info(f"Futures verisi {symbol} icin Bybit yedeginden alindi.")
+                return df
+        except Exception:
+            pass
+
+        # 4) OKX USDT swap
+        try:
+            df = self._okx_futures_klines(symbol, limit)
+            if df is not None and not df.empty:
+                logger.info(f"Futures verisi {symbol} icin OKX yedeginden alindi.")
+                return df
+        except Exception:
+            pass
+
         return pd.DataFrame()
 
     def fetch_futures_batch(self, symbols: List[str], limit: int = 250,

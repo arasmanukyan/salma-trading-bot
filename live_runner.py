@@ -577,6 +577,7 @@ class LiveEngine:
             log.error(f"Acik pozisyon fallback kontrol hatasi: {e}")
 
         # 1c. FUTURES (USDⓈ-M perpetual) — Long/Short, max 3x isolated
+        fut_syms = []
         try:
             fut_syms = self.bot.data_feed.fetch_futures_symbols(top_n=20)
             for p in pm.get_open_positions("FUTURES"):
@@ -594,6 +595,8 @@ class LiveEngine:
                     continue
         except Exception as e:
             log.error(f"Futures tarama hatasi: {e}")
+        fut_candidates = [c for c in self.candidates if c.get("market") == "FUTURES"]
+        log.info(f"FUTURES tarandı: {len(fut_syms)} parite, {len(fut_candidates)} aday bulundu")
 
         # 2. BIST (Tum BIST hisseleri) - Only on trading days
         if self.is_market_open("BIST"):
