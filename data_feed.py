@@ -526,6 +526,89 @@ class DataFeed:
         return results
 
     # ------------------------------------------------------------------ #
+    # Binance USDⓈ-M Futures (perpetual) universe / candles
+    # ------------------------------------------------------------------ #
+    def _binanceusdm_exchange(self):
+        if not hasattr(self, "_usdm_exchange"):
+            self._usdm_exchange = ccxt.binanceusdm({
+                "enableRateLimit": True,
+                "options": {"defaultType": "future"},
+            })
+        return self._usdm_exchange
+
+    def fetch_futures_symbols(self, top_n: int = 20, min_vol_usdt: float = 0) -> List[str]:
+        """Most liquid USDT-M perpetual pairs (stablecoins excluded)."""
+        rows = []
+        try:
+            r = _get_session().get("https://fapi.binance.com/fapi/v1/exchangeInfo", timeout=10)
+            info = r.json() if r.ok else {}
+            vol = {}
+            r2 = _get_session().get("https://fapi.binance.com/fapi/v1/ticker/24hr", timeout=10)
+            if r2.ok:
+                for t in r2.json():
+                    try:
+                        vol[t["symbol"]] = float(t.get("quoteVolume") or 0)
+                    except Exception:
+                        continue
+            for s in info.get("symbols", []):
+                if s.get("quoteAsset") != "USDT":
+                    continue
+                if s.get("contractType") != "PERPETUAL":
+                    continue
+                if s.get("status") != "TRADING":
+                    continue
+                base = s.get("baseAsset", "")
+                if not base or self._is_excluded_usdt(base):
+                    continue
+                qv = vol.get(s.get("symbol"), 0)
+                if qv < min_vol_usdt:
+                    continue
+                rows.append((f"{base}/USDT", qv))
+        except Exception as e:
+            logger.warning(f"Futures universe REST hatasi: {e}")
+
+        if not rows:
+            # Fallback: ccxt.binanceusdm market list sorted alphabetically.
+            try:
+                ex = self._binanceusdm_exchange()
+                markets = ex.load_markets()
+                for sym, m in markets.items():
+                    if (m.get("quote") == "USDT" and m.get("swap") and m.get("linear")
+                            and m.get("active")):
+                        base = m.get("base", "")
+                        if base and not self._is_excluded_usdt(base):
+                            rows.append((sym, 0))
+            except Exception as e:
+                logger.warning(f"Futures ccxt universe hatasi: {e}")
+
+        rows.sort(key=lambda x: x[1], reverse=True)
+        return [sym for sym, _ in rows[:top_n]]
+
+    def _fetch_futures_ohlcv(self, symbol: str, limit: int = 250) -> pd.DataFrame:
+        """OHLCV via ccxt.binanceusdm (USDT-M perpetual)."""
+        try:
+            ex = self._binanceusdm_exchange()
+            ohlcv = ex.fetch_ohlcv(symbol, timeframe=self.timeframe, limit=int(limit))
+            if ohlcv:
+                return self._ohlcv_to_df(ohlcv, self.timezone)
+        except Exception as e:
+            logger.debug(f"Futures OHLCV hatasi ({symbol}): {e}")
+        return pd.DataFrame()
+
+    def fetch_futures_batch(self, symbols: List[str], limit: int = 250,
+                            max_workers: int = 6) -> Dict[str, pd.DataFrame]:
+        """Concurrent futures candle fetch (ccxt.binanceusdm)."""
+        def work(sym: str):
+            return sym, self._fetch_futures_ohlcv(sym, limit)
+
+        results = {}
+        with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as pool:
+            for sym, df in pool.map(work, symbols):
+                if df is not None and not df.empty:
+                    results[sym] = df
+        return results
+
+    # ------------------------------------------------------------------ #
     # Generic dispatch / latest price
     # ------------------------------------------------------------------ #
     def fetch_market_data(self, market: str, symbol: str) -> pd.DataFrame:

@@ -49,10 +49,16 @@ else:
 pm = runner.bot.portfolio
 bist_pos = pm.get_open_positions("BIST")
 cry_pos = pm.get_open_positions("CRYPTO")
-satirlar.append(f"\n💼 <b>Açık Pozisyonlar:</b> BIST {len(bist_pos)}/3 | Kripto {len(cry_pos)}/5")
+fut_pos = pm.get_open_positions("FUTURES")
+satirlar.append(f"\n💼 <b>Açık Pozisyonlar:</b> BIST {len(bist_pos)}/3 | "
+                f"Kripto {len(cry_pos)}/4 | Futures {len(fut_pos)}/2")
 
-for p in (bist_pos + cry_pos):
-    satirlar.append(f"  └ [{p.market}] <b>{p.symbol}</b> (Giriş: {fmt_price(p.entry_price)})")
+for p in (bist_pos + cry_pos + fut_pos):
+    if p.market == "FUTURES":
+        satirlar.append(f"  └ [FUTURES {p.side} {p.leverage}x] <b>{p.symbol}</b> "
+                        f"(Teminat: {p.margin_usd:.2f} $, Giriş: {fmt_price(p.entry_price)})")
+    else:
+        satirlar.append(f"  └ [{p.market}] <b>{p.symbol}</b> (Giriş: {fmt_price(p.entry_price)})")
 
 runner.send_tg("\n".join(satirlar))
 

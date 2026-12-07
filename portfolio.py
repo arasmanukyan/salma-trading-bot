@@ -21,7 +21,8 @@ logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 # Fresh-start capital bases (used by the one-off reset / defaults)
-INITIAL_CRYPTO_BALANCE = 2000.0
+INITIAL_CRYPTO_BALANCE = 1500.0
+INITIAL_FUTURES_BALANCE = 500.0
 INITIAL_BIST_BALANCE = 100000.0
 
 
@@ -41,6 +42,10 @@ class Trade:
     pnl: float = 0.0
     pnl_pct: float = 0.0
     exit_reason: str = ""
+    direction: str = "LONG"   # LONG / SHORT (spot & BIST always LONG)
+    leverage: int = 1
+    margin_usd: float = 0.0
+    liquidation_price: float = 0.0
 
 
 @dataclass
@@ -59,6 +64,10 @@ class Position:
     breakeven_locked: int = 0
     tp_switch_enabled: int = 0
     tp_target_usd: float = 2.0
+    side: str = "LONG"
+    leverage: int = 1
+    margin_usd: float = 0.0
+    liquidation_price: float = 0.0
 
 
 class PortfolioManager:
@@ -143,7 +152,12 @@ class PortfolioManager:
                     net_amount REAL NOT NULL,
                     balance_after REAL NOT NULL,
                     pnl REAL DEFAULT 0,
-                    pnl_pct REAL DEFAULT 0
+                    pnl_pct REAL DEFAULT 0,
+                    exit_reason TEXT DEFAULT '',
+                    direction TEXT DEFAULT 'LONG',
+                    leverage INTEGER DEFAULT 1,
+                    margin_usd REAL DEFAULT 0,
+                    liquidation_price REAL DEFAULT 0
                 )
             ''')
 
@@ -173,6 +187,10 @@ class PortfolioManager:
                     breakeven_locked INTEGER DEFAULT 0,
                     tp_switch_enabled INTEGER DEFAULT 0,
                     tp_target_usd REAL DEFAULT 2.0,
+                    side TEXT DEFAULT 'LONG',
+                    leverage INTEGER DEFAULT 1,
+                    margin_usd REAL DEFAULT 0,
+                    liquidation_price REAL DEFAULT 0,
                     UNIQUE(market, symbol)
                 )
             ''')
@@ -185,6 +203,10 @@ class PortfolioManager:
                 ('breakeven_locked', 'ALTER TABLE positions ADD COLUMN breakeven_locked INTEGER DEFAULT 0'),
                 ('tp_switch_enabled', 'ALTER TABLE positions ADD COLUMN tp_switch_enabled INTEGER DEFAULT 0'),
                 ('tp_target_usd', 'ALTER TABLE positions ADD COLUMN tp_target_usd REAL DEFAULT 2.0'),
+                ('side', "ALTER TABLE positions ADD COLUMN side TEXT DEFAULT 'LONG'"),
+                ('leverage', 'ALTER TABLE positions ADD COLUMN leverage INTEGER DEFAULT 1'),
+                ('margin_usd', 'ALTER TABLE positions ADD COLUMN margin_usd REAL DEFAULT 0'),
+                ('liquidation_price', 'ALTER TABLE positions ADD COLUMN liquidation_price REAL DEFAULT 0'),
             ]:
                 if col not in pcols:
                     cursor.execute(ddl)
@@ -192,9 +214,16 @@ class PortfolioManager:
 
             cursor.execute("PRAGMA table_info(trades)")
             tcols = [row[1] for row in cursor.fetchall()]
-            if 'exit_reason' not in tcols:
-                cursor.execute("ALTER TABLE trades ADD COLUMN exit_reason TEXT")
-                logger.info("Migrated database: added exit_reason column to trades table")
+            for col, ddl in [
+                ('exit_reason', 'ALTER TABLE trades ADD COLUMN exit_reason TEXT'),
+                ('direction', "ALTER TABLE trades ADD COLUMN direction TEXT DEFAULT 'LONG'"),
+                ('leverage', 'ALTER TABLE trades ADD COLUMN leverage INTEGER DEFAULT 1'),
+                ('margin_usd', 'ALTER TABLE trades ADD COLUMN margin_usd REAL DEFAULT 0'),
+                ('liquidation_price', 'ALTER TABLE trades ADD COLUMN liquidation_price REAL DEFAULT 0'),
+            ]:
+                if col not in tcols:
+                    cursor.execute(ddl)
+                    logger.info(f"Migrated database: added {col} column to trades table")
 
             # Daily stats table
             cursor.execute('''
@@ -275,7 +304,11 @@ class PortfolioManager:
     def get_market_total_value(self, market: str) -> float:
         """Cash + cost basis of open positions for a market."""
         cash = self.get_balance(market)
-        pos_cost = sum(p.quantity * p.entry_price for p in self.get_open_positions(market))
+        open_positions = self.get_open_positions(market)
+        if market.upper() == "FUTURES":
+            # Margin is the capital at work, not the leveraged notional.
+            return cash + sum(float(p.margin_usd or 0.0) for p in open_positions)
+        pos_cost = sum(p.quantity * p.entry_price for p in open_positions)
         return cash + pos_cost
 
     def market_max_positions(self, market: str) -> int:
@@ -418,6 +451,100 @@ class PortfolioManager:
         logger.info(f"BUY executed: {symbol} x{quantity} @ {price} (commission: {commission})")
         return trade
 
+    # ------------------------------------------------------------------
+    # USDⓈ-M Futures (LONG / SHORT, max 3x, isolated margin)
+    # ------------------------------------------------------------------
+    def select_futures_setup(self, price: float, score: float, atr: float) -> Optional[dict]:
+        """Pick margin / leverage from signal strength and volatility.
+
+        Strong low-volatility setups use the full 500$ at 3x (1500$ notional)
+        when the full margin is free; otherwise a standard 250$ at 2x/3x.
+        """
+        mcfg = self.markets.get("FUTURES", {})
+        if price is None or price <= 0:
+            return None
+        cash = self.get_balance("FUTURES")
+        strong_margin = float(mcfg.get("strong_margin_usd", 500.0))
+        standard_margin = float(mcfg.get("standard_margin_usd", 250.0))
+        strong_lev = min(3, int(mcfg.get("strong_leverage", 3)))
+        min_margin = float(mcfg.get("min_margin_usd", 100.0))
+        atr_pct = (float(atr or 0) / price) if price else 1.0
+
+        strong = (float(score or 0) >= float(mcfg.get("strong_min_score", 80))
+                  and atr_pct <= float(mcfg.get("strong_max_atr_pct", 0.015)))
+        if strong and cash >= strong_margin:
+            margin, leverage = strong_margin, strong_lev
+        else:
+            margin = min(standard_margin, cash)
+            if margin < min_margin:
+                return None
+            leverage = 3 if atr_pct <= float(mcfg.get("standard_max_atr_pct", 0.03)) else 2
+            leverage = min(leverage, 3)
+
+        return {
+            "margin_usd": round(margin, 2),
+            "leverage": int(leverage),
+            "quantity": round(margin * leverage / price, 6),
+        }
+
+    def calculate_liquidation_price(self, entry_price: float, leverage: int, direction: str) -> float:
+        """Isolated-margin liquidation estimate (90% of margin consumed)."""
+        lev = max(1, int(leverage or 1))
+        if str(direction).upper() == "SHORT":
+            return entry_price * (1 + (1.0 / lev) * 0.90)
+        return entry_price * (1 - (1.0 / lev) * 0.90)
+
+    def execute_futures_open(self, symbol: str, price: float, quantity: float,
+                             direction: str, leverage: int, margin_usd: float) -> Optional[Trade]:
+        """Open an isolated USDⓈ-M futures position, locking `margin_usd`."""
+        market = "FUTURES"
+        direction = str(direction).upper()
+        if direction not in ("LONG", "SHORT"):
+            return None
+        if self.has_position(market, symbol):
+            return None
+        if len(self.get_open_positions(market)) >= self.market_max_positions(market):
+            return None
+        margin_usd = float(margin_usd)
+        if margin_usd <= 0 or margin_usd > self.get_balance(market):
+            return None
+
+        liq = self.calculate_liquidation_price(price, leverage, direction)
+        # Margin leaves the free cash; the fee is charged on close.
+        self.balances[market]['current_balance'] -= margin_usd
+        self._save_balance(market)
+
+        trade = Trade(
+            id=None,
+            timestamp=datetime.now(self.timezone).isoformat(),
+            market=market,
+            symbol=symbol,
+            side='BUY',
+            quantity=quantity,
+            price=price,
+            commission=0.0,
+            net_amount=-margin_usd,
+            balance_after=self.balances[market]['current_balance'],
+            pnl=0.0,
+            pnl_pct=0.0,
+            direction=direction,
+            leverage=int(leverage),
+            margin_usd=margin_usd,
+            liquidation_price=liq,
+        )
+        trade.id = self._save_trade(trade)
+        self._save_position(
+            market, symbol, quantity, price,
+            highest_price=price, side=direction, leverage=int(leverage),
+            margin_usd=margin_usd, liquidation_price=liq,
+        )
+        self._send_telegram_notification(trade, pnl=0)
+        logger.info(
+            f"FUTURES {direction} opened: {symbol} x{quantity} @ {price} "
+            f"margin={margin_usd:.2f} lev={leverage}x liq={liq:.8g}"
+        )
+        return trade
+
     def execute_sell(self, market: str, symbol: str, price: float, quantity: float = None,
                      exit_reason: str = "") -> Optional[Trade]:
         """Execute a sell order (closes position)."""
@@ -433,14 +560,29 @@ class PortfolioManager:
         else:
             close_full = False
 
+        entry_price = position.entry_price
+        is_futures = market.upper() == "FUTURES"
+        direction = (position.side or "LONG").upper() if is_futures else "LONG"
+        leverage = int(position.leverage or 1) if is_futures else 1
+        liquidation_price = float(position.liquidation_price or 0.0) if is_futures else 0.0
+        margin_usd = float(position.margin_usd or 0.0) if is_futures else 0.0
+
         proceeds = price * quantity
         commission = self.calculate_commission(market, proceeds)
-        net_amount = proceeds - commission
 
-        # Calculate PnL
-        entry_price = position.entry_price
-        pnl = (price - entry_price) * quantity
-        pnl_pct = ((price - entry_price) / entry_price) * 100
+        if is_futures:
+            # Linear USDT-M: return the margin plus/minus the directional PnL.
+            gross = ((price - entry_price) if direction == "LONG"
+                     else (entry_price - price)) * quantity
+            ratio = (quantity / position.quantity) if position.quantity else 1.0
+            returned_margin = margin_usd * ratio
+            net_amount = returned_margin + gross - commission
+            pnl = gross
+            pnl_pct = (gross / returned_margin * 100) if returned_margin > 0 else 0.0
+        else:
+            net_amount = proceeds - commission
+            pnl = (price - entry_price) * quantity
+            pnl_pct = ((price - entry_price) / entry_price) * 100
 
         # Update balance
         self.balances[market]['current_balance'] += net_amount
@@ -460,7 +602,11 @@ class PortfolioManager:
             balance_after=self.balances[market]['current_balance'],
             pnl=pnl,
             pnl_pct=pnl_pct,
-            exit_reason=exit_reason
+            exit_reason=exit_reason,
+            direction=direction,
+            leverage=leverage,
+            margin_usd=margin_usd * (quantity / position.quantity if position.quantity else 1.0),
+            liquidation_price=liquidation_price,
         )
 
         trade_id = self._save_trade(trade)
@@ -484,24 +630,31 @@ class PortfolioManager:
             cursor = conn.cursor()
             cursor.execute('''
                 INSERT INTO trades (timestamp, market, symbol, side, quantity, price,
-                                  commission, net_amount, balance_after, pnl, pnl_pct, exit_reason)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                  commission, net_amount, balance_after, pnl, pnl_pct,
+                                  exit_reason, direction, leverage, margin_usd, liquidation_price)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ''', (trade.timestamp, trade.market, trade.symbol, trade.side,
                   trade.quantity, trade.price, trade.commission, trade.net_amount,
-                  trade.balance_after, trade.pnl, trade.pnl_pct, trade.exit_reason))
+                  trade.balance_after, trade.pnl, trade.pnl_pct, trade.exit_reason,
+                  trade.direction, trade.leverage, trade.margin_usd, trade.liquidation_price))
             conn.commit()
             return cursor.lastrowid
 
     def _save_position(self, market: str, symbol: str, quantity: float, entry_price: float,
-                       stop_loss: float = None, take_profit: float = None, highest_price: float = 0.0):
+                       stop_loss: float = None, take_profit: float = None, highest_price: float = 0.0,
+                       side: str = "LONG", leverage: int = 1, margin_usd: float = 0.0,
+                       liquidation_price: float = 0.0):
         """Save position to database."""
         with sqlite3.connect(self.db_path) as conn:
             cursor = conn.cursor()
             cursor.execute('''
-                INSERT OR REPLACE INTO positions (market, symbol, quantity, entry_price, entry_time, stop_loss, take_profit, highest_price)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT OR REPLACE INTO positions
+                    (market, symbol, quantity, entry_price, entry_time, stop_loss, take_profit,
+                     highest_price, side, leverage, margin_usd, liquidation_price)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ''', (market, symbol, quantity, entry_price,
-                  datetime.now(self.timezone).isoformat(), stop_loss, take_profit, highest_price))
+                  datetime.now(self.timezone).isoformat(), stop_loss, take_profit,
+                  highest_price, side, int(leverage), margin_usd, liquidation_price))
             conn.commit()
 
     def _update_position_quantity(self, market: str, symbol: str, new_quantity: float):
@@ -554,14 +707,16 @@ class PortfolioManager:
             cursor = conn.cursor()
             cursor.execute('''
                 SELECT quantity, entry_price, entry_time, stop_loss, take_profit, highest_price,
-                       breakeven_locked, tp_switch_enabled, tp_target_usd
+                       breakeven_locked, tp_switch_enabled, tp_target_usd,
+                       side, leverage, margin_usd, liquidation_price
                 FROM positions WHERE market = ? AND symbol = ?
             ''', (market, symbol))
             row = cursor.fetchone()
 
             if row:
                 (quantity, entry_price, entry_time, stop_loss, take_profit, highest_price,
-                 breakeven_locked, tp_switch_enabled, tp_target_usd) = row
+                 breakeven_locked, tp_switch_enabled, tp_target_usd,
+                 side, leverage, margin_usd, liquidation_price) = row
                 return Position(
                     market=market,
                     symbol=symbol,
@@ -575,7 +730,11 @@ class PortfolioManager:
                     take_profit=take_profit or 0.0,
                     breakeven_locked=int(breakeven_locked or 0),
                     tp_switch_enabled=int(tp_switch_enabled or 0),
-                    tp_target_usd=float(tp_target_usd if tp_target_usd is not None else 2.0)
+                    tp_target_usd=float(tp_target_usd if tp_target_usd is not None else 2.0),
+                    side=(side or "LONG"),
+                    leverage=int(leverage or 1),
+                    margin_usd=float(margin_usd or 0.0),
+                    liquidation_price=float(liquidation_price or 0.0),
                 )
         return None
 
@@ -589,7 +748,8 @@ class PortfolioManager:
             cursor = conn.cursor()
             cursor.execute('''
                 SELECT symbol, quantity, entry_price, entry_time, stop_loss, take_profit, highest_price,
-                       breakeven_locked, tp_switch_enabled, tp_target_usd
+                       breakeven_locked, tp_switch_enabled, tp_target_usd,
+                       side, leverage, margin_usd, liquidation_price
                 FROM positions WHERE market = ?
             ''', (market,))
             rows = cursor.fetchall()
@@ -597,7 +757,8 @@ class PortfolioManager:
             positions = []
             for row in rows:
                 (symbol, quantity, entry_price, entry_time, stop_loss, take_profit, highest_price,
-                 breakeven_locked, tp_switch_enabled, tp_target_usd) = row
+                 breakeven_locked, tp_switch_enabled, tp_target_usd,
+                 side, leverage, margin_usd, liquidation_price) = row
                 positions.append(Position(
                     market=market,
                     symbol=symbol,
@@ -611,7 +772,11 @@ class PortfolioManager:
                     take_profit=take_profit or 0.0,
                     breakeven_locked=int(breakeven_locked or 0),
                     tp_switch_enabled=int(tp_switch_enabled or 0),
-                    tp_target_usd=float(tp_target_usd if tp_target_usd is not None else 2.0)
+                    tp_target_usd=float(tp_target_usd if tp_target_usd is not None else 2.0),
+                    side=(side or "LONG"),
+                    leverage=int(leverage or 1),
+                    margin_usd=float(margin_usd or 0.0),
+                    liquidation_price=float(liquidation_price or 0.0),
                 ))
             return positions
 

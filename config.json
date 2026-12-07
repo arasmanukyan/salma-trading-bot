@@ -42,7 +42,7 @@
     "CRYPTO": {
       "enabled": true,
       "currency": "USDT",
-      "initial_balance": 2000.0,
+      "initial_balance": 1500.0,
       "commission_rate": 0.001,
       "min_commission": 0.0,
       "symbols": [
@@ -58,11 +58,42 @@
         "LINK/USDT"
       ],
       "scan_all": true,
-      "max_positions": 5,
-      "fixed_position_slices": 5,
-      "fixed_position_usd": 400.0,
+      "max_positions": 4,
+      "fixed_position_slices": 4,
+      "fixed_position_usd": 375.0,
       "min_position_usd": 50.0,
-      "max_position_pct": 0.2,
+      "max_position_pct": 0.25,
+      "trading_hours": {
+        "start": "00:00",
+        "end": "23:59",
+        "days": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6
+        ]
+      }
+    },
+    "FUTURES": {
+      "enabled": true,
+      "currency": "USDT",
+      "initial_balance": 500.0,
+      "commission_rate": 0.0004,
+      "min_commission": 0.0,
+      "symbols": [],
+      "scan_all": true,
+      "max_positions": 2,
+      "strong_margin_usd": 500.0,
+      "standard_margin_usd": 250.0,
+      "min_margin_usd": 100.0,
+      "strong_min_score": 80,
+      "strong_max_atr_pct": 0.015,
+      "standard_max_atr_pct": 0.03,
+      "max_leverage": 3,
+      "strong_leverage": 3,
       "trading_hours": {
         "start": "00:00",
         "end": "23:59",
@@ -119,9 +150,12 @@
         "fixed_position_slices": 3
       },
       "CRYPTO": {
-        "max_position_pct": 0.2,
-        "max_positions": 5,
-        "fixed_position_slices": 5
+        "max_position_pct": 0.25,
+        "max_positions": 4,
+        "fixed_position_slices": 4
+      },
+      "FUTURES": {
+        "max_positions": 2
       },
       "max_position_pct": 0.1,
       "max_positions": 10
@@ -136,6 +170,10 @@
       "crypto_tp_pct": 0.012,
       "crypto_be_pct": 0.0075,
       "crypto_stop_pct": 0.022,
+      "futures_tp_pct": 0.012,
+      "futures_be_pct": 0.007,
+      "futures_stop_pct": 0.015,
+      "futures_signal_exit": true,
       "breakeven_mult": 1.0025,
       "entry_max_above_salma": 0.018,
       "entry_min_rsi": 45,

@@ -72,6 +72,10 @@ h2{font-size:clamp(15px,2vw,20px)}
 .badge{display:inline-block;padding:3px 10px;border-radius:999px;font-size:12px;font-weight:700;letter-spacing:.02em;white-space:nowrap}
 .badge-buy{background:rgba(63,185,80,.15);color:#3fb950;border:1px solid rgba(63,185,80,.4)}
 .badge-sell{background:rgba(248,81,73,.15);color:#f85149;border:1px solid rgba(248,81,73,.4)}
+.badge-spot{background:rgba(88,166,255,.15);color:#58a6ff;border:1px solid rgba(88,166,255,.45)}
+.badge-bist{background:rgba(163,113,247,.15);color:#a371f7;border:1px solid rgba(163,113,247,.45)}
+.badge-fut-long{background:rgba(63,185,80,.18);color:#3fb950;border:1px solid rgba(63,185,80,.55)}
+.badge-fut-short{background:rgba(248,81,73,.18);color:#f85149;border:1px solid rgba(248,81,73,.55)}
 table{width:100%;border-collapse:collapse;background:#161b22;border:1px solid #30363d;border-radius:10px;overflow:hidden;margin-bottom:24px}
 th,td{padding:12px 14px;text-align:left;border-bottom:1px solid #21262d;font-size:14px;vertical-align:middle}
 th{background:#1f242c;color:#8b949e;white-space:nowrap}
@@ -109,27 +113,30 @@ form.inline{margin:0}
 }
 </style></head><body>
 <h1>SALMA v3.0 + Twin Range Filter - Canlı Kontrol Paneli</h1>
-<div class="sub">BIST Limit: Maks 3 işlem (100.000 TL) | Kripto Limit: Maks 5 işlem (2.000 $) | Otomatik Yenileme: 30 sn | Canlı fiyat: 15 sn</div>
+<div class="sub">BIST Limit: Maks 3 işlem (100.000 TL) | Spot Limit: Maks 4 işlem (1.500 $) | Futures: Maks 2 işlem (500 $, max 3x) | Otomatik Yenileme: 30 sn | Canlı fiyat: 15 sn</div>
 <div class="grid">
   <div class="card"><h3>BIST Kasa (TRY)</h3><div class="val">{{ "%.2f"|format(bist_bal) }} TL</div></div>
-  <div class="card"><h3>Kripto Kasa (USDT)</h3><div class="val">{{ "%.2f"|format(crypto_bal) }} $</div></div>
+  <div class="card"><h3>SPOT KASA (USDT)</h3><div class="val">{{ "%.2f"|format(crypto_bal) }} $</div></div>
+  <div class="card"><h3>FUTURES KASA (USDT)</h3><div class="val">{{ "%.2f"|format(futures_bal) }} $</div></div>
   <div class="card"><h3>BIST Açık Pozisyon</h3><div class="val">{{ bist_pos }} / 3</div></div>
-  <div class="card"><h3>Kripto Açık Pozisyon</h3><div class="val">{{ crypto_pos }} / 5</div></div>
+  <div class="card"><h3>SPOT Açık Pozisyon</h3><div class="val">{{ crypto_pos }} / 4</div></div>
+  <div class="card"><h3>FUTURES Açık Pozisyon</h3><div class="val">{{ futures_pos }} / 2</div></div>
 </div>
 <h2>Açık Pozisyonlar</h2>
 <table class="responsive">
-<thead><tr><th>Piyasa</th><th>Sembol</th><th>Miktar</th><th>Giriş Fiyatı</th><th>Güncel Fiyat</th><th>Pozisyon Değeri</th><th>Anlık Kâr/Zarar</th><th>Giriş Zamanı</th><th>Hedef Kâr Yakala</th><th>İşlem</th></tr></thead>
+<thead><tr><th>Piyasa</th><th>Sembol</th><th>Miktar</th><th>Giriş Fiyatı</th><th>Güncel Fiyat</th><th>Pozisyon Değeri</th><th>Likidasyon Fiyatı</th><th>Anlık Kâr/Zarar</th><th>Giriş Zamanı</th><th>Hedef Kâr Yakala</th><th>İşlem</th></tr></thead>
 <tbody>
 {% for p in positions %}
 {% set cls = 'pos' if p.pnl_amount >= 0 else 'neg' %}
 {% set sign = '+' if p.pnl_amount >= 0 else '-' %}
 <tr>
-  <td data-label="Piyasa">{{ p.market }}</td>
+  <td data-label="Piyasa"><span class="badge {{ p.badge_cls }}">{{ p.badge_text }}</span></td>
   <td data-label="Sembol"><b>{{ p.symbol }}</b></td>
   <td data-label="Miktar">{{ "%.4f"|format(p.quantity) }}</td>
   <td data-label="Giriş Fiyatı">{{ p.entry_price|fmt_price }}</td>
   <td data-label="Güncel Fiyat">{{ p.current_price|fmt_price }}</td>
-  <td data-label="Pozisyon Değeri" data-value-key="{{ p.key }}">{{ p.open_value|fmt_money }} {{ p.cur_symbol }} → {{ p.live_value|fmt_money }} {{ p.cur_symbol }}</td>
+  <td data-label="Pozisyon Değeri" data-value-key="{{ p.key }}">{{ p.open_value|fmt_money }} {{ p.cur_symbol }} → {{ p.live_value|fmt_money }} {{ p.cur_symbol }}{% if p.is_futures %}<div class="tp-hint">Pozisyon: {{ (p.quantity * p.entry_price)|fmt_money }} $ ({{ p.leverage }}x)</div>{% endif %}</td>
+  <td data-label="Likidasyon Fiyatı">{{ p.liquidation_price|fmt_price if p.is_futures else '-' }}</td>
   <td data-label="Anlık Kâr/Zarar" class="{{ cls }}" data-pnl-key="{{ p.key }}">{{ sign }}{{ p.pnl_amount|abs|fmt_money }} {{ p.cur_symbol }} ({{ sign }}%{{ "%.2f"|format(p.pnl_pct|abs) }})</td>
   <td data-label="Giriş Zamanı">{{ p.entry_time_fmt }}</td>
   <td data-label="Hedef Kâr Yakala" class="td-tp">
@@ -150,7 +157,7 @@ form.inline{margin:0}
     </form>
   </td>
 </tr>
-{% else %}<tr><td class="td-empty" colspan="10" style="color:#8b949e">Henüz açık pozisyon yok. Tarama devam ediyor...</td></tr>{% endfor %}
+{% else %}<tr><td class="td-empty" colspan="11" style="color:#8b949e">Henüz açık pozisyon yok. Tarama devam ediyor...</td></tr>{% endfor %}
 </tbody>
 </table>
 <h2>İşlem Geçmişi (Alım / Satım)</h2>
@@ -159,7 +166,15 @@ form.inline{margin:0}
 <tbody>
 {% for t in trades %}
 <tr>
-  <td data-label="Piyasa">{{ t.market }}</td>
+  <td data-label="Piyasa">
+    {% if t.market == 'FUTURES' %}
+      <span class="badge {{ 'badge-fut-long' if (t.direction or 'LONG') == 'LONG' else 'badge-fut-short' }}">FUTURES · {{ t.direction or 'LONG' }} {{ t.leverage or 1 }}x</span>
+    {% elif t.market == 'BIST' %}
+      <span class="badge badge-bist">BIST</span>
+    {% else %}
+      <span class="badge badge-spot">SPOT</span>
+    {% endif %}
+  </td>
   <td data-label="Sembol"><b>{{ t.symbol }}</b></td>
   <td data-label="İşlem">
     {% if t.side and t.side.upper().startswith('SELL') %}
@@ -276,6 +291,20 @@ def _binance_price(symbol: str):
     return None
 
 
+def _futures_price(symbol: str):
+    """Binance USDⓈ-M futures mark/last price (BTC/USDT -> BTCUSDT)."""
+    try:
+        r = requests.get(
+            "https://fapi.binance.com/fapi/v1/ticker/price",
+            params={"symbol": symbol.replace("/", "")}, timeout=4,
+        )
+        if r.ok:
+            return float(r.json()["price"])
+    except Exception:
+        pass
+    return _binance_price(symbol)  # spot fallback
+
+
 def _kucoin_price(symbol: str):
     """KuCoin level1 ticker (BTC/USDT -> BTC-USDT). Lightweight REST, short timeout."""
     try:
@@ -312,10 +341,12 @@ def _yahoo_price(symbol: str):
 
 
 def _get_live_price(market: str, symbol: str):
-    """Latest price via light REST: Binance -> KuCoin for crypto, Yahoo for BIST."""
+    """Latest price via light REST: Binance/KuCoin for crypto, fapi for futures."""
     m = (market or "").upper()
     if m == "CRYPTO":
         return _binance_price(symbol) or _kucoin_price(symbol)
+    if m == "FUTURES":
+        return _futures_price(symbol)
     if m == "BIST":
         return _yahoo_price(symbol)
     return None
@@ -336,7 +367,7 @@ def _build_positions(rows, currencies, cfg=None):
     """
     commissions = {
         m: float((cfg or {}).get("markets", {}).get(m, {}).get("commission_rate", 0.001))
-        for m in ("BIST", "CRYPTO")
+        for m in ("BIST", "CRYPTO", "FUTURES")
     }
     result = []
     for p in rows:
@@ -351,20 +382,45 @@ def _build_positions(rows, currencies, cfg=None):
         if current is None or current <= 0:
             current = entry
 
-        if entry > 0:
-            pnl_amount = (current - entry) * qty
-            pnl_pct = ((current - entry) / entry) * 100
+        keys = p.keys() if hasattr(p, "keys") else []
+        is_futures = str(p["market"]).upper() == "FUTURES"
+        direction = (p["side"] if "side" in keys and p["side"] else "LONG")
+        leverage = int(p["leverage"]) if "leverage" in keys and p["leverage"] else 1
+        margin_usd = float(p["margin_usd"]) if "margin_usd" in keys and p["margin_usd"] else 0.0
+        liquidation = float(p["liquidation_price"]) if "liquidation_price" in keys and p["liquidation_price"] else 0.0
+
+        if is_futures:
+            gross = ((current - entry) if str(direction).upper() == "LONG"
+                     else (entry - current)) * qty
+            pnl_amount = gross
+            pnl_pct = (gross / margin_usd * 100) if margin_usd > 0 else 0.0
+            open_value = margin_usd
+            live_value = margin_usd + gross
         else:
-            pnl_amount = 0.0
-            pnl_pct = 0.0
+            if entry > 0:
+                pnl_amount = (current - entry) * qty
+                pnl_pct = ((current - entry) / entry) * 100
+            else:
+                pnl_amount = 0.0
+                pnl_pct = 0.0
+            open_value = entry * qty
+            live_value = current * qty
+
         exit_fee = round(current * qty * commissions.get(p["market"], 0.001), 2)
         net_pnl_usd = pnl_amount - exit_fee
-        open_value = entry * qty
-        live_value = current * qty
 
-        keys = p.keys() if hasattr(p, "keys") else []
         tp_enabled = bool(p["tp_switch_enabled"]) if "tp_switch_enabled" in keys else False
         tp_target = float(p["tp_target_usd"]) if "tp_target_usd" in keys and p["tp_target_usd"] is not None else 2.0
+
+        if is_futures:
+            badge_text = f"FUTURES · {str(direction).upper()} {leverage}x"
+            badge_cls = "badge-fut-long" if str(direction).upper() == "LONG" else "badge-fut-short"
+        elif str(p["market"]).upper() == "BIST":
+            badge_text = "BIST"
+            badge_cls = "badge-bist"
+        else:
+            badge_text = "SPOT"
+            badge_cls = "badge-spot"
 
         result.append({
             "market": p["market"],
@@ -382,6 +438,13 @@ def _build_positions(rows, currencies, cfg=None):
             "net_pnl_usd": net_pnl_usd,
             "currency": currencies.get(p["market"], ""),
             "cur_symbol": "₺" if str(p["market"]).upper() == "BIST" else "$",
+            "direction": str(direction).upper(),
+            "leverage": leverage,
+            "margin_usd": margin_usd,
+            "liquidation_price": liquidation,
+            "is_futures": is_futures,
+            "badge_text": badge_text,
+            "badge_cls": badge_cls,
             "tp_enabled": tp_enabled,
             "tp_target_usd": tp_target,
         })
@@ -446,7 +509,15 @@ def _ensure_schema(con):
         "ALTER TABLE positions ADD COLUMN breakeven_locked INTEGER DEFAULT 0",
         "ALTER TABLE positions ADD COLUMN tp_switch_enabled INTEGER DEFAULT 0",
         "ALTER TABLE positions ADD COLUMN tp_target_usd REAL DEFAULT 2.0",
+        "ALTER TABLE positions ADD COLUMN side TEXT DEFAULT 'LONG'",
+        "ALTER TABLE positions ADD COLUMN leverage INTEGER DEFAULT 1",
+        "ALTER TABLE positions ADD COLUMN margin_usd REAL DEFAULT 0",
+        "ALTER TABLE positions ADD COLUMN liquidation_price REAL DEFAULT 0",
         "ALTER TABLE trades ADD COLUMN exit_reason TEXT DEFAULT ''",
+        "ALTER TABLE trades ADD COLUMN direction TEXT DEFAULT 'LONG'",
+        "ALTER TABLE trades ADD COLUMN leverage INTEGER DEFAULT 1",
+        "ALTER TABLE trades ADD COLUMN margin_usd REAL DEFAULT 0",
+        "ALTER TABLE trades ADD COLUMN liquidation_price REAL DEFAULT 0",
     ):
         try:
             con.execute(ddl)
@@ -475,7 +546,15 @@ def index():
     positions = _build_positions(raw_positions, currencies, cfg)
     bist_pos = sum(1 for p in positions if p["market"] == "BIST")
     crypto_pos = sum(1 for p in positions if p["market"] == "CRYPTO")
-    return render_template_string(HTML, bist_bal=bals.get("BIST", 100000.0), crypto_bal=bals.get("CRYPTO", 2000.0), bist_pos=bist_pos, crypto_pos=crypto_pos, positions=positions, trades=trades, radar=radar)
+    futures_pos = sum(1 for p in positions if p["market"] == "FUTURES")
+    return render_template_string(
+        HTML,
+        bist_bal=bals.get("BIST", 100000.0),
+        crypto_bal=bals.get("CRYPTO", 1500.0),
+        futures_bal=bals.get("FUTURES", 500.0),
+        bist_pos=bist_pos, crypto_pos=crypto_pos, futures_pos=futures_pos,
+        positions=positions, trades=trades, radar=radar,
+    )
 
 
 @app.route("/close_position", methods=["POST"])
@@ -546,8 +625,13 @@ def api_tp_switch():
 
 def _net_pnl_usd(pm, market, pos, price):
     qty = float(pos.quantity)
+    entry = float(pos.entry_price)
     fee = pm.calculate_commission(market, price * qty)
-    return (price - float(pos.entry_price)) * qty - fee
+    if market == "FUTURES":
+        direction = str(getattr(pos, "side", "LONG") or "LONG").upper()
+        gross = ((price - entry) if direction == "LONG" else (entry - price)) * qty
+        return gross - fee
+    return (price - entry) * qty - fee
 
 
 @app.route("/api/positions/pnl")
@@ -555,7 +639,7 @@ def api_positions_pnl():
     _pull_latest_db()
     pm, _ = _get_portfolio()
     out = []
-    for market in ("CRYPTO", "BIST"):
+    for market in ("CRYPTO", "FUTURES", "BIST"):
         for pos in pm.get_open_positions(market):
             try:
                 price = _get_live_price(market, pos.symbol)
@@ -565,17 +649,34 @@ def api_positions_pnl():
                 price = float(pos.entry_price)
             entry = float(pos.entry_price)
             qty = float(pos.quantity)
-            net = _net_pnl_usd(pm, market, pos, price)
+            is_fut = market == "FUTURES"
+            direction = str(getattr(pos, "side", "LONG") or "LONG").upper()
+            leverage = int(getattr(pos, "leverage", 1) or 1)
+            margin = float(getattr(pos, "margin_usd", 0) or 0.0)
+            if is_fut:
+                gross = ((price - entry) if direction == "LONG" else (entry - price)) * qty
+                open_value, live_value = margin, margin + gross
+                pnl_pct = (gross / margin * 100) if margin > 0 else 0.0
+            else:
+                gross = (price - entry) * qty
+                open_value, live_value = entry * qty, price * qty
+                pnl_pct = (gross / entry * 100) if entry > 0 else 0.0
+            fee = pm.calculate_commission(market, price * qty)
+            net = gross - fee
             out.append({
                 "market": market,
                 "symbol": pos.symbol,
                 "key": f"{market}|{pos.symbol}",
                 "current_price": price,
-                "open_value": round(entry * qty, 2),
-                "live_value": round(price * qty, 2),
-                "gross_pnl": round((price - entry) * qty, 2),
+                "open_value": round(open_value, 2),
+                "live_value": round(live_value, 2),
+                "gross_pnl": round(gross, 2),
                 "net_pnl_usd": round(net, 2),
-                "pnl_pct": round((price - entry) / entry * 100, 2) if entry > 0 else 0.0,
+                "pnl_pct": round(pnl_pct, 2),
+                "direction": direction,
+                "leverage": leverage,
+                "margin_usd": round(margin, 2),
+                "liquidation_price": float(getattr(pos, "liquidation_price", 0) or 0),
                 "currency": "TRY" if market == "BIST" else "USDT",
                 "cur_symbol": "₺" if market == "BIST" else "$",
                 "tp_enabled": bool(int(pos.tp_switch_enabled or 0)),
@@ -623,11 +724,22 @@ def api_auto_sell():
         entry = float(pos.entry_price)
         qty = float(pos.quantity)
         fee = pm.calculate_commission(market, price * qty)
+        is_fut = market == "FUTURES"
+        direction = str(getattr(pos, "side", "LONG") or "LONG").upper()
+        leverage = int(getattr(pos, "leverage", 1) or 1)
+        margin = float(getattr(pos, "margin_usd", 0) or 0.0)
+        liquidation = float(getattr(pos, "liquidation_price", 0) or 0.0)
         currency = "TRY" if market == "BIST" else "USDT"
         cur_symbol = "₺" if market == "BIST" else "$"
-        open_value = round(entry * qty, 2)
-        live_value = round(price * qty, 2)
-        gross_pnl = round((price - entry) * qty, 2)
+        if is_fut:
+            gross_pnl = ((price - entry) if direction == "LONG" else (entry - price)) * qty
+            open_value, live_value = margin, margin + gross_pnl
+        else:
+            gross_pnl = (price - entry) * qty
+            open_value, live_value = entry * qty, price * qty
+        open_value = round(open_value, 2)
+        live_value = round(live_value, 2)
+        gross_pnl = round(gross_pnl, 2)
 
         # Same shared rules as LiveEngine.evaluate_exit.
         res = evaluate_position_exit(
@@ -637,6 +749,9 @@ def api_auto_sell():
             breakeven_locked=getattr(pos, "breakeven_locked", 0),
             stop_loss=getattr(pos, "stop_loss", 0) or 0,
             risk_rules=cfg.get("strategy", {}).get("risk_rules", {}),
+            direction=direction,
+            leverage=leverage,
+            margin_usd=margin,
         )
         net = res["net_pnl_usd"]
         pnl_pct = res["pnl_pct"]
@@ -660,6 +775,8 @@ def api_auto_sell():
                 net_pnl_usd=round(net, 2), pnl_pct=round(pnl_pct, 2),
                 current_price=price, currency=currency, cur_symbol=cur_symbol,
                 open_value=open_value, live_value=live_value, gross_pnl=gross_pnl,
+                direction=direction, leverage=leverage, margin_usd=round(margin, 2),
+                liquidation_price=liquidation,
             )
 
         # Accept the client-supplied label only if it matches the triggered rule.
@@ -683,7 +800,8 @@ def api_auto_sell():
             net_pnl_usd=round(net, 2), pnl_pct=round(pnl_pct, 2),
             current_price=price, currency=currency, cur_symbol=cur_symbol,
             open_value=open_value, live_value=live_value, gross_pnl=gross_pnl,
-            locked=locked_now,
+            direction=direction, leverage=leverage, margin_usd=round(margin, 2),
+            liquidation_price=liquidation, locked=locked_now,
         )
     finally:
         _SELL_LOCK.release()

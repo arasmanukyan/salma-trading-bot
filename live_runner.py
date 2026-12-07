@@ -241,6 +241,29 @@ class LiveEngine:
 
         return (True, "trf_long_salma_green")
 
+    def check_futures_signal(self, latest, prev, df):
+        """USDⓈ-M LONG/SHORT signal (direction, score) or None.
+
+        LONG : SALMA green + TRF CondIni==1 + 45<=RSI<=62 + close<=SALMA*1.018
+        SHORT: SALMA red   + TRF CondIni==-1 + 38<=RSI<=55 + close>=SALMA*0.982
+        """
+        close = float(latest.get("close", 0) or 0)
+        salma = float(latest.get("salma", 0) or 0)
+        rsi = float(latest.get("rsi", 50) or 50)
+        trf = int(latest.get("trf_signal", 0) or 0)
+        color = int(latest.get("salma_color", 0) or 0)
+        if salma <= 0 or close <= 0:
+            return None
+        score = self.calculate_signal_score(latest, prev, df)
+
+        if (color == 1 and trf == 1 and 45 <= rsi <= 62
+                and close > salma and close <= salma * 1.018):
+            return ("LONG", score)
+        if (color == 0 and trf == -1 and 38 <= rsi <= 55
+                and close < salma and close >= salma * 0.982):
+            return ("SHORT", score)
+        return None
+
     def check_filters(self, latest) -> tuple:
         """Check RSI and RVOL filters"""
         rsi = latest.get("rsi", 50)
@@ -316,6 +339,9 @@ class LiveEngine:
             breakeven_locked=getattr(pos, "breakeven_locked", 0),
             stop_loss=getattr(pos, "stop_loss", 0) or 0,
             risk_rules=self.strategy_cfg.get("risk_rules", {}),
+            direction=getattr(pos, "side", "LONG") or "LONG",
+            leverage=getattr(pos, "leverage", 1) or 1,
+            margin_usd=getattr(pos, "margin_usd", 0.0) or 0.0,
         )
 
         # Persist a fresh breakeven lock before anything else.
@@ -333,7 +359,8 @@ class LiveEngine:
             if reason == "TAKE_PROFIT":
                 return True, f"TAKE_PROFIT (net {net:+.2f}$ / {pct:+.2f}%)"
             if reason == "BREAKEVEN_STOP":
-                return True, f"BREAKEVEN_STOP ({fmt_price(entry * self.breakeven_mult)})"
+                be_stop = float(getattr(pos, "stop_loss", 0) or res.get("breakeven_stop") or 0)
+                return True, f"BREAKEVEN_STOP ({fmt_price(be_stop)})"
             if reason == "STOP_LOSS":
                 return True, f"STOP_LOSS (net {net:+.2f}$ / {pct:+.2f}%)"
             if reason == "MANUAL_TP_SWITCH":
@@ -345,10 +372,15 @@ class LiveEngine:
         if not int(getattr(pos, "breakeven_locked", 0) or 0):
             salma = float(latest.get("salma", 0) or 0)
             cond = int(latest.get("trf_signal", 0) or 0)
-            if cond == -1:
-                return True, "SIGNAL_EXIT (TRF Short)"
-            if salma > 0 and current_price < salma * 0.992:
-                return True, "SIGNAL_EXIT (close < SALMA)"
+            if market.upper() == "FUTURES":
+                pos_side = str(getattr(pos, "side", "LONG") or "LONG").upper()
+                if (pos_side == "LONG" and cond == -1) or (pos_side == "SHORT" and cond == 1):
+                    return True, "SIGNAL_EXIT (TRF ters yon)"
+            else:
+                if cond == -1:
+                    return True, "SIGNAL_EXIT (TRF Short)"
+                if salma > 0 and current_price < salma * 0.992:
+                    return True, "SIGNAL_EXIT (close < SALMA)"
 
         return False, ""
 
@@ -369,13 +401,21 @@ class LiveEngine:
         score = self.calculate_signal_score(latest, prev, df)
         trend_active = (int(latest.get("trf_long", 0)) == 1
                         and int(latest.get("salma_color", 0)) == 1)
-        self.watch_rows.append({
+        watch = {
             "market": market,
             "symbol": symbol,
             "price": current_price,
             "trend_active": trend_active,
             "score": score,
-        })
+        }
+        if market.upper() == "FUTURES":
+            sig_dir = int(latest.get("trf_signal", 0) or 0)
+            color = int(latest.get("salma_color", 0) or 0)
+            if sig_dir == 1 and color == 1:
+                watch["side"] = "LONG"
+            elif sig_dir == -1 and color == 0:
+                watch["side"] = "SHORT"
+        self.watch_rows.append(watch)
 
         # --- MANAGE EXISTING POSITION ---
         if pm.has_position(market, symbol):
@@ -393,6 +433,37 @@ class LiveEngine:
             return
 
         # --- CHECK NEW ENTRY ---
+        if market.upper() == "FUTURES":
+            sig = self.check_futures_signal(latest, prev, df)
+            if not sig:
+                return
+            side, fscore = sig
+            self.entry_signal_syms.add(symbol)
+            self.watch_rows[-1]["side"] = side
+            open_cnt = len(pm.get_open_positions("FUTURES"))
+            max_pos = self.markets_cfg.get("FUTURES", {}).get("max_positions", 2)
+            if open_cnt >= max_pos:
+                return
+            setup = pm.select_futures_setup(current_price, fscore, atr)
+            if not setup:
+                return
+            self.candidates.append({
+                "market": "FUTURES",
+                "symbol": symbol,
+                "price": current_price,
+                "qty": setup["quantity"],
+                "score": fscore,
+                "signal_type": f"FUTURES_{side}",
+                "rsi": latest.get("rsi", 0),
+                "rvol": latest.get("rvol", 0),
+                "trend_age": latest.get("trend_age", 0),
+                "atr": atr,
+                "direction": side,
+                "leverage": setup["leverage"],
+                "margin_usd": setup["margin_usd"],
+            })
+            return
+
         # Weekend protection for BIST
         if market == "BIST" and not self.is_market_open("BIST"):
             return
@@ -483,6 +554,25 @@ class LiveEngine:
         except Exception as e:
             log.error(f"Acik pozisyon fallback kontrol hatasi: {e}")
 
+        # 1c. FUTURES (USDⓈ-M perpetual) — Long/Short, max 3x isolated
+        try:
+            fut_syms = self.bot.data_feed.fetch_futures_symbols(top_n=20)
+            for p in pm.get_open_positions("FUTURES"):
+                if p.symbol not in fut_syms:
+                    fut_syms.append(p.symbol)
+            log.info(f"Futures taranacak parite sayısı: {len(fut_syms)}")
+            fut_batch = self.bot.data_feed.fetch_futures_batch(fut_syms, limit=250)
+            for sym in fut_syms:
+                try:
+                    df = fut_batch.get(sym)
+                    if df is not None and len(df) >= 60:
+                        self.check_stop_loss_and_signals("FUTURES", sym, df)
+                except Exception as e:
+                    log.debug(f"{sym} futures taranamadi: {e}")
+                    continue
+        except Exception as e:
+            log.error(f"Futures tarama hatasi: {e}")
+
         # 2. BIST (Tum BIST hisseleri) - Only on trading days
         if self.is_market_open("BIST"):
             try:
@@ -509,22 +599,37 @@ class LiveEngine:
             log.info(f"  {c['symbol']}: Skor={c['score']} | Tip={c['signal_type']} | RSI={c['rsi']:.1f} | RVOL={c['rvol']:.2f} | TrendYaş={c['trend_age']} | ATR={c['atr']:.4f}")
 
         # Execute buys for top candidates up to available slots per market
-        for market in ["CRYPTO", "BIST"]:
+        for market in ["CRYPTO", "FUTURES", "BIST"]:
             market_candidates = [c for c in self.candidates if c["market"] == market]
             open_cnt = len(self.bot.portfolio.get_open_positions(market))
             max_pos = self.markets_cfg.get(market, {}).get("max_positions", 3)
             available_slots = max_pos - open_cnt
 
             for c in market_candidates[:available_slots]:
-                trade = self.bot.portfolio.execute_buy(market, c["symbol"], c["price"], c["qty"])
-                if trade:
-                    self.send_tg(
-                        f"🟢 <b>ALIM [{market}] {c['symbol']}</b>\n"
-                        f"Fiyat: {fmt_price(c['price'])} | Adet: {c['qty']}\n"
-                        f"Sinyal: {c['signal_type']} | Skor: {c['score']}/100\n"
-                        f"RSI: {c['rsi']:.1f} | RVOL: {c['rvol']:.2f} | TrendYaş: {c['trend_age']}\n"
-                        f"Kalan Kasa: {self.bot.portfolio.get_balance(market):,.2f}"
+                if market == "FUTURES":
+                    trade = self.bot.portfolio.execute_futures_open(
+                        c["symbol"], c["price"], c["qty"],
+                        c["direction"], c["leverage"], c["margin_usd"],
                     )
+                else:
+                    trade = self.bot.portfolio.execute_buy(market, c["symbol"], c["price"], c["qty"])
+                if trade:
+                    if market == "FUTURES":
+                        self.send_tg(
+                            f"🟢 <b>FUTURES {c['direction']} [{c['symbol']}]</b>\n"
+                            f"Fiyat: {fmt_price(c['price'])} | Adet: {c['qty']}\n"
+                            f"Teminat: {c['margin_usd']:.2f} $ | Kaldıraç: {c['leverage']}x\n"
+                            f"Sinyal: {c['signal_type']} | Skor: {c['score']}/100\n"
+                            f"Kalan Kasa: {self.bot.portfolio.get_balance(market):,.2f}"
+                        )
+                    else:
+                        self.send_tg(
+                            f"🟢 <b>ALIM [{market}] {c['symbol']}</b>\n"
+                            f"Fiyat: {fmt_price(c['price'])} | Adet: {c['qty']}\n"
+                            f"Sinyal: {c['signal_type']} | Skor: {c['score']}/100\n"
+                            f"RSI: {c['rsi']:.1f} | RVOL: {c['rvol']:.2f} | TrendYaş: {c['trend_age']}\n"
+                            f"Kalan Kasa: {self.bot.portfolio.get_balance(market):,.2f}"
+                        )
 
         # --- Build the radar: save BIST and CRYPTO candidates separately ---
         # Guarantee: the top 10 highest-scoring CRYPTO pairs are always written.
@@ -542,11 +647,22 @@ class LiveEngine:
             key=lambda x: x["score"], reverse=True
         )[:5]
 
+        # Futures Long/Short candidates (top by score)
+        futures_watch = sorted(
+            [w for w in self.watch_rows if w["market"] == "FUTURES"],
+            key=lambda x: x["score"], reverse=True
+        )[:5]
+
         def _status(w):
-            return "ALIM ADAYI" if w["symbol"] in entry_syms else "İZLEMEDE"
+            base = "ALIM ADAYI" if w["symbol"] in entry_syms else "İZLEMEDE"
+            side = w.get("side")
+            return f"{base} · {side}" if side else base
 
         radar_built = []
         for w in crypto_watch:
+            radar_built.append((w["market"], w["symbol"], w["price"], _status(w),
+                                int(w["score"]), now_str))
+        for w in futures_watch:
             radar_built.append((w["market"], w["symbol"], w["price"], _status(w),
                                 int(w["score"]), now_str))
         for w in bist_watch:
@@ -554,10 +670,11 @@ class LiveEngine:
                                 int(w["score"]), now_str))
 
         self.radar_rows = radar_built
-        self.save_radar(self.radar_rows[:15])
+        self.save_radar(self.radar_rows[:18])
         log.info(
             f"=== TARAMA TAMAMLANDI (Radar: {len(crypto_watch)} kripto + "
-            f"{len(bist_watch)} BIST kayit, {len(self.candidates)} alim adayi) ==="
+            f"{len(futures_watch)} futures + {len(bist_watch)} BIST kayit, "
+            f"{len(self.candidates)} alim adayi) ==="
         )
 
     def check_positions_only(self):
@@ -568,7 +685,7 @@ class LiveEngine:
         """
         pm = self.bot.portfolio
         open_positions = []
-        for mkt in ("CRYPTO", "BIST"):
+        for mkt in ("CRYPTO", "FUTURES", "BIST"):
             for p in pm.get_open_positions(mkt):
                 open_positions.append((mkt, p))
         if not open_positions:
@@ -581,6 +698,8 @@ class LiveEngine:
                     if not self.is_market_open("BIST"):
                         continue
                     df = self.bot.data_feed.fetch_bist_data(pos.symbol)
+                elif market == "FUTURES":
+                    df = self.bot.data_feed._fetch_futures_ohlcv(pos.symbol, limit=250)
                 else:
                     batch = self.bot.data_feed.fetch_crypto_batch([pos.symbol], limit=250)
                     df = batch.get(pos.symbol) if batch else None
