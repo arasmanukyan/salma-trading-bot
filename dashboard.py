@@ -5,6 +5,7 @@ import sqlite3
 import logging
 import subprocess
 import threading
+from datetime import datetime, timezone, timedelta
 
 import requests
 from flask import Flask, render_template_string, request, redirect, url_for, jsonify
@@ -20,8 +21,34 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DB_PATH = os.environ.get("SALMA_DB_PATH", os.path.join(BASE_DIR, "trading_bot.db"))
 CONFIG_PATH = os.path.join(BASE_DIR, "config.json")
 
+TR_TZ = timezone(timedelta(hours=3))
+
+
+def fmt_dt(value):
+    """ISO timestamp -> readable 'GG.AA.YYYY SS:DD' in Turkey time (UTC+3)."""
+    if value is None or value == "":
+        return "-"
+    try:
+        dt = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(TR_TZ).strftime("%d.%m.%Y %H:%M")
+    except (ValueError, TypeError):
+        return str(value)
+
+
+def fmt_money(value):
+    """2000 -> '2,000.00' (comma thousands / dot decimals)."""
+    try:
+        return f"{float(value):,.2f}"
+    except (TypeError, ValueError):
+        return "0.00"
+
+
 app = Flask(__name__)
 app.add_template_filter(fmt_price, "fmt_price")
+app.add_template_filter(fmt_dt, "fmt_dt")
+app.add_template_filter(fmt_money, "fmt_money")
 
 # Serialises manual/tp-switch sells so a position cannot be closed twice.
 _SELL_LOCK = threading.Lock()
@@ -91,7 +118,7 @@ form.inline{margin:0}
 </div>
 <h2>Açık Pozisyonlar</h2>
 <table class="responsive">
-<thead><tr><th>Piyasa</th><th>Sembol</th><th>Miktar</th><th>Giriş Fiyatı</th><th>Güncel Fiyat</th><th>Anlık Kâr/Zarar</th><th>Giriş Zamanı</th><th>Hedef Kâr Yakala</th><th>İşlem</th></tr></thead>
+<thead><tr><th>Piyasa</th><th>Sembol</th><th>Miktar</th><th>Giriş Fiyatı</th><th>Güncel Fiyat</th><th>Pozisyon Değeri</th><th>Anlık Kâr/Zarar</th><th>Giriş Zamanı</th><th>Hedef Kâr Yakala</th><th>İşlem</th></tr></thead>
 <tbody>
 {% for p in positions %}
 {% set cls = 'pos' if p.pnl_amount >= 0 else 'neg' %}
@@ -102,8 +129,9 @@ form.inline{margin:0}
   <td data-label="Miktar">{{ "%.4f"|format(p.quantity) }}</td>
   <td data-label="Giriş Fiyatı">{{ p.entry_price|fmt_price }}</td>
   <td data-label="Güncel Fiyat">{{ p.current_price|fmt_price }}</td>
-  <td data-label="Anlık Kâr/Zarar" class="{{ cls }}" data-pnl-key="{{ p.key }}">{{ sign }}{{ "%.2f"|format(p.pnl_amount|abs) }} {{ p.currency }} ({{ sign }}%{{ "%.2f"|format(p.pnl_pct|abs) }})</td>
-  <td data-label="Giriş Zamanı">{{ p.entry_time }}</td>
+  <td data-label="Pozisyon Değeri" data-value-key="{{ p.key }}">{{ p.open_value|fmt_money }} {{ p.cur_symbol }} → {{ p.live_value|fmt_money }} {{ p.cur_symbol }}</td>
+  <td data-label="Anlık Kâr/Zarar" class="{{ cls }}" data-pnl-key="{{ p.key }}">{{ sign }}{{ p.pnl_amount|abs|fmt_money }} {{ p.cur_symbol }} ({{ sign }}%{{ "%.2f"|format(p.pnl_pct|abs) }})</td>
+  <td data-label="Giriş Zamanı">{{ p.entry_time_fmt }}</td>
   <td data-label="Hedef Kâr Yakala" class="td-tp">
     <div class="tp-cell">
       <input class="tp-input" type="number" min="0.1" step="0.5" value="{{ '%.2f'|format(p.tp_target_usd) }}" id="tp-target-{{ loop.index }}" aria-label="Hedef kâr (USD)">
@@ -122,7 +150,7 @@ form.inline{margin:0}
     </form>
   </td>
 </tr>
-{% else %}<tr><td class="td-empty" colspan="9" style="color:#8b949e">Henüz açık pozisyon yok. Tarama devam ediyor...</td></tr>{% endfor %}
+{% else %}<tr><td class="td-empty" colspan="10" style="color:#8b949e">Henüz açık pozisyon yok. Tarama devam ediyor...</td></tr>{% endfor %}
 </tbody>
 </table>
 <h2>İşlem Geçmişi (Alım / Satım)</h2>
@@ -143,7 +171,7 @@ form.inline{margin:0}
   <td data-label="Fiyat">{{ t.price|fmt_price }}</td>
   <td data-label="Kâr/Zarar" class="{{ 'pos' if (t.pnl or 0) >= 0 else 'neg' }}">{{ "%.2f"|format(t.pnl or 0) }}</td>
   <td data-label="Çıkış Sebebi">{{ t.exit_reason or '-' }}</td>
-  <td data-label="Zaman">{{ t.timestamp }}</td>
+  <td data-label="Zaman">{{ t.timestamp|fmt_dt }}</td>
 </tr>
 {% else %}<tr><td class="td-empty" colspan="7" style="color:#8b949e">Henüz tamamlanan işlem kaydı yok.</td></tr>{% endfor %}
 </tbody>
@@ -178,6 +206,9 @@ async function toggleTp(idx, market, symbol, enable) {
   } catch (e) {}
   alert('Kâr Yakala ayarı kaydedilemedi.');
 }
+function money(n) {
+  return Number(n).toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2});
+}
 async function autoSell(market, symbol, cell) {
   const key = market + '|' + symbol;
   if (TP_PENDING[key]) return;
@@ -189,11 +220,18 @@ async function autoSell(market, symbol, cell) {
     });
     if (res.ok) {
       const d = await res.json();
-      if (cell && typeof d.net_pnl_usd === 'number') {
-        const sign = d.net_pnl_usd >= 0 ? '+' : '-';
-        cell.textContent = sign + Math.abs(d.net_pnl_usd).toFixed(2) + ' ' + d.currency +
+      const sym = d.cur_symbol || (d.currency === 'TRY' ? '₺' : '$');
+      const valueCell = document.querySelector('[data-value-key="' + key + '"]');
+      if (valueCell && typeof d.open_value === 'number') {
+        valueCell.textContent = money(d.open_value) + ' ' + sym + ' → ' +
+          money(d.live_value) + ' ' + sym;
+      }
+      const gross = (typeof d.gross_pnl === 'number') ? d.gross_pnl : d.net_pnl_usd;
+      if (cell && typeof gross === 'number') {
+        const sign = gross >= 0 ? '+' : '-';
+        cell.textContent = sign + money(Math.abs(gross)) + ' ' + sym +
           ' (' + sign + '%' + Math.abs(d.pnl_pct).toFixed(2) + ')';
-        cell.className = d.net_pnl_usd >= 0 ? 'pos' : 'neg';
+        cell.className = gross >= 0 ? 'pos' : 'neg';
       }
       if (d.sold || d.locked) location.reload();
     }
@@ -321,6 +359,8 @@ def _build_positions(rows, currencies, cfg=None):
             pnl_pct = 0.0
         exit_fee = round(current * qty * commissions.get(p["market"], 0.001), 2)
         net_pnl_usd = pnl_amount - exit_fee
+        open_value = entry * qty
+        live_value = current * qty
 
         keys = p.keys() if hasattr(p, "keys") else []
         tp_enabled = bool(p["tp_switch_enabled"]) if "tp_switch_enabled" in keys else False
@@ -333,11 +373,15 @@ def _build_positions(rows, currencies, cfg=None):
             "quantity": qty,
             "entry_price": entry,
             "entry_time": p["entry_time"],
+            "entry_time_fmt": fmt_dt(p["entry_time"]),
             "current_price": current,
+            "open_value": open_value,
+            "live_value": live_value,
             "pnl_amount": pnl_amount,
             "pnl_pct": pnl_pct,
             "net_pnl_usd": net_pnl_usd,
             "currency": currencies.get(p["market"], ""),
+            "cur_symbol": "₺" if str(p["market"]).upper() == "BIST" else "$",
             "tp_enabled": tp_enabled,
             "tp_target_usd": tp_target,
         })
@@ -520,15 +564,20 @@ def api_positions_pnl():
             if price is None or price <= 0:
                 price = float(pos.entry_price)
             entry = float(pos.entry_price)
+            qty = float(pos.quantity)
             net = _net_pnl_usd(pm, market, pos, price)
             out.append({
                 "market": market,
                 "symbol": pos.symbol,
                 "key": f"{market}|{pos.symbol}",
                 "current_price": price,
+                "open_value": round(entry * qty, 2),
+                "live_value": round(price * qty, 2),
+                "gross_pnl": round((price - entry) * qty, 2),
                 "net_pnl_usd": round(net, 2),
                 "pnl_pct": round((price - entry) / entry * 100, 2) if entry > 0 else 0.0,
                 "currency": "TRY" if market == "BIST" else "USDT",
+                "cur_symbol": "₺" if market == "BIST" else "$",
                 "tp_enabled": bool(int(pos.tp_switch_enabled or 0)),
                 "tp_target_usd": float(pos.tp_target_usd or 2.0),
             })
@@ -575,6 +624,10 @@ def api_auto_sell():
         qty = float(pos.quantity)
         fee = pm.calculate_commission(market, price * qty)
         currency = "TRY" if market == "BIST" else "USDT"
+        cur_symbol = "₺" if market == "BIST" else "$"
+        open_value = round(entry * qty, 2)
+        live_value = round(price * qty, 2)
+        gross_pnl = round((price - entry) * qty, 2)
 
         # Same shared rules as LiveEngine.evaluate_exit.
         res = evaluate_position_exit(
@@ -605,7 +658,8 @@ def api_auto_sell():
             return jsonify(
                 sold=False, locked=locked_now, exit_reason=None,
                 net_pnl_usd=round(net, 2), pnl_pct=round(pnl_pct, 2),
-                current_price=price, currency=currency,
+                current_price=price, currency=currency, cur_symbol=cur_symbol,
+                open_value=open_value, live_value=live_value, gross_pnl=gross_pnl,
             )
 
         # Accept the client-supplied label only if it matches the triggered rule.
@@ -627,7 +681,9 @@ def api_auto_sell():
         return jsonify(
             sold=True, exit_reason=reason, pnl=round(trade.pnl, 2),
             net_pnl_usd=round(net, 2), pnl_pct=round(pnl_pct, 2),
-            current_price=price, currency=currency, locked=locked_now,
+            current_price=price, currency=currency, cur_symbol=cur_symbol,
+            open_value=open_value, live_value=live_value, gross_pnl=gross_pnl,
+            locked=locked_now,
         )
     finally:
         _SELL_LOCK.release()

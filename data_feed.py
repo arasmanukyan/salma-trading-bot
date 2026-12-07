@@ -48,11 +48,11 @@ DATA_API_VISION = "https://data-api.binance.vision/api/v3"
 STABLE_USDT_PAIRS = {
     "USDC/USDT", "FDUSD/USDT", "TUSD/USDT", "USDP/USDT", "DAI/USDT",
     "BUSD/USDT", "EUR/USDT", "AEUR/USDT", "USD1/USDT", "RWUSD/USDT",
-    "RLUSD/USDT", "BFUSD/USDT",
+    "RLUSD/USDT", "BFUSD/USDT", "U/USDT", "USDE/USDT", "PYUSD/USDT",
 }
 STABLE_BASES = {
     "USDC", "FDUSD", "TUSD", "USDP", "DAI", "BUSD", "EUR", "AEUR",
-    "USD1", "RWUSD", "RLUSD", "BFUSD", "USDT", "USDE", "PYUSD",
+    "USD1", "RWUSD", "RLUSD", "BFUSD", "USDT", "USDE", "PYUSD", "U",
 }
 
 # Leveraged tokens to exclude (e.g. BTCUP/USDT, BTCDOWN/USDT).
