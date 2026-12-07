@@ -17,6 +17,40 @@ profitable side of entry):
 """
 
 
+def detect_stop_slippage(market, entry_price, exit_price, direction="LONG", risk_rules=None):
+    """Compare the realized adverse move with the planned stop percentage.
+
+    Returns (is_gap, actual_loss_pct, target_stop_pct) where percentages are
+    positive numbers (e.g. 2.5 means -2.5%). Gaps are rare fast moves that
+    blew through the stop by more than the configured tolerance.
+    """
+    rr = risk_rules or {}
+    entry = float(entry_price or 0)
+    price = float(exit_price or 0)
+    if entry <= 0:
+        return False, 0.0, 0.0
+    market_u = str(market).upper()
+    is_long = str(direction or "LONG").upper() != "SHORT"
+
+    if market_u == "FUTURES":
+        target = float(rr.get("futures_stop_pct", 0.015))
+        warn = float(rr.get("futures_gap_pct", 0.017))
+        move = (price - entry) if is_long else (entry - price)
+    elif market_u == "BIST":
+        target = float(rr.get("bist_stop_pct", 0.05))
+        warn = float(rr.get("bist_gap_pct", 0.055))
+        move = price - entry
+    else:  # SPOT / CRYPTO
+        target = float(rr.get("crypto_stop_pct", 0.022))
+        warn = float(rr.get("crypto_gap_pct", 0.024))
+        move = price - entry
+
+    actual_loss_pct = max(0.0, -(move / entry) * 100.0)
+    return (actual_loss_pct >= warn * 100.0,
+            actual_loss_pct,
+            target * 100.0)
+
+
 def evaluate_position_exit(market, entry_price, quantity, current_price, exit_fee,
                            tp_switch_enabled=0, tp_target_usd=2.0,
                            breakeven_locked=0, stop_loss=0.0, risk_rules=None,

@@ -4,7 +4,7 @@ import ccxt, yfinance as yf, pandas as pd
 from bot import TradingBot
 from indicators import calculate_all_indicators
 from formatting import fmt_price
-from exit_rules import evaluate_position_exit
+from exit_rules import evaluate_position_exit, detect_stop_slippage
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(message)s")
 log = logging.getLogger("LIVE_BOT")
@@ -384,6 +384,26 @@ class LiveEngine:
 
         return False, ""
 
+    def _exit_with_gap_check(self, market: str, pos, price: float, exit_reason: str):
+        """Close a position, flagging stop-loss slippage/gaps in the trade note.
+
+        Returns (trade, telegram_extra_line).
+        """
+        reason = exit_reason
+        extra = ""
+        if str(exit_reason).upper().startswith("STOP_LOSS"):
+            is_gap, actual, target = detect_stop_slippage(
+                market, pos.entry_price, price,
+                getattr(pos, "side", "LONG") or "LONG",
+                self.strategy_cfg.get("risk_rules", {}),
+            )
+            if is_gap:
+                reason = f"STOP_LOSS | GAP: -%{actual:.2f}"
+                extra = (f"\n⚠️ Uyarı: Hedef stop (-%{target:.2f}) "
+                         f"ani hareketle aşıldı (-%{actual:.2f})")
+        trade = self.bot.portfolio.execute_sell(market, pos.symbol, price, exit_reason=reason)
+        return trade, extra
+
     def check_stop_loss_and_signals(self, market: str, symbol: str, df: pd.DataFrame):
         pm = self.bot.portfolio
         # Exclude the still-forming (unclosed) last candle; use only closed bars.
@@ -422,13 +442,15 @@ class LiveEngine:
             pos = pm.get_position(market, symbol)
             exit_triggered, exit_reason = self.evaluate_exit(market, pos, current_price, latest)
             if exit_triggered:
-                trade = pm.execute_sell(market, symbol, current_price, exit_reason=exit_reason)
+                trade, gap_note = self._exit_with_gap_check(
+                    market, pos, current_price, exit_reason)
                 if trade:
                     self.send_tg(
                         f"🔴 <b>SATIŞ [{market}] {symbol}</b>\n"
                         f"Fiyat: {fmt_price(current_price)}\n"
-                        f"Sebep: {exit_reason}\n"
+                        f"Sebep: {trade.exit_reason or exit_reason}\n"
                         f"K/Z: {trade.pnl:+.2f} ({trade.pnl_pct:+.2f}%)"
+                        f"{gap_note}"
                     )
             return
 
@@ -713,13 +735,15 @@ class LiveEngine:
                 current_price = float(latest["close"])
                 exit_triggered, exit_reason = self.evaluate_exit(market, pos, current_price, latest)
                 if exit_triggered:
-                    trade = pm.execute_sell(market, pos.symbol, current_price, exit_reason=exit_reason)
+                    trade, gap_note = self._exit_with_gap_check(
+                        market, pos, current_price, exit_reason)
                     if trade:
                         self.send_tg(
                             f"🔴 <b>SATIŞ [{market}] {pos.symbol}</b>\n"
                             f"Fiyat: {fmt_price(current_price)}\n"
-                            f"Sebep: {exit_reason}\n"
+                            f"Sebep: {trade.exit_reason or exit_reason}\n"
                             f"K/Z: {trade.pnl:+.2f} ({trade.pnl_pct:+.2f}%)"
+                            f"{gap_note}"
                         )
             except Exception as e:
                 log.debug(f"{pos.symbol} pozisyon kontrol hatası: {e}")

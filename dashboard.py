@@ -11,7 +11,7 @@ import requests
 from flask import Flask, render_template_string, request, redirect, url_for, jsonify
 
 from formatting import fmt_price
-from exit_rules import evaluate_position_exit
+from exit_rules import evaluate_position_exit, detect_stop_slippage
 import github_sync
 
 logging.basicConfig(level=logging.INFO)
@@ -76,6 +76,7 @@ h2{font-size:clamp(15px,2vw,20px)}
 .badge-bist{background:rgba(163,113,247,.15);color:#a371f7;border:1px solid rgba(163,113,247,.45)}
 .badge-fut-long{background:rgba(63,185,80,.18);color:#3fb950;border:1px solid rgba(63,185,80,.55)}
 .badge-fut-short{background:rgba(248,81,73,.18);color:#f85149;border:1px solid rgba(248,81,73,.55)}
+.badge-gap{background:rgba(255,140,0,.18);color:#ff9f40;border:1px solid rgba(255,140,0,.65);margin-left:6px;cursor:help}
 table{width:100%;border-collapse:collapse;background:#161b22;border:1px solid #30363d;border-radius:10px;overflow:hidden;margin-bottom:24px}
 th,td{padding:12px 14px;text-align:left;border-bottom:1px solid #21262d;font-size:14px;vertical-align:middle}
 th{background:#1f242c;color:#8b949e;white-space:nowrap}
@@ -185,7 +186,12 @@ form.inline{margin:0}
   </td>
   <td data-label="Fiyat">{{ t.price|fmt_price }}</td>
   <td data-label="Kâr/Zarar" class="{{ 'pos' if (t.pnl or 0) >= 0 else 'neg' }}">{{ "%.2f"|format(t.pnl or 0) }}</td>
-  <td data-label="Çıkış Sebebi">{{ t.exit_reason or '-' }}</td>
+  <td data-label="Çıkış Sebebi">
+    {% if t.exit_reason %}
+      {{ t.exit_reason.split(' | ')[0] }}
+      {% if t.gap_pct %}<span class="badge badge-gap" title="Hedef stop seviyesi ani fiyat hareketi nedeniyle aşıldı">⚠️ KAYMA (-%{{ "%.2f"|format(t.gap_pct|abs) }})</span>{% endif %}
+    {% else %}-{% endif %}
+  </td>
   <td data-label="Zaman">{{ t.timestamp|fmt_dt }}</td>
 </tr>
 {% else %}<tr><td class="td-empty" colspan="7" style="color:#8b949e">Henüz tamamlanan işlem kaydı yok.</td></tr>{% endfor %}
@@ -451,7 +457,7 @@ def _build_positions(rows, currencies, cfg=None):
     return result
 
 
-def _send_manual_sell_tg(cfg, trade, price, reason="MANUEL SATIŞ"):
+def _send_manual_sell_tg(cfg, trade, price, reason="MANUEL SATIŞ", extra_note=""):
     """Send a dedicated sell notification to Telegram."""
     tg = cfg.get("telegram", {})
     token = (os.environ.get("TELEGRAM_TOKEN")
@@ -468,6 +474,7 @@ def _send_manual_sell_tg(cfg, trade, price, reason="MANUEL SATIŞ"):
         f"💵 <b>Fiyat:</b> {fmt_price(price)} {currency}\n"
         f"💰 <b>Kâr/Zarar:</b> {trade.pnl:+.2f} ({trade.pnl_pct:+.2f}%)\n"
         f"💼 <b>Güncel Bakiye:</b> {trade.balance_after:.2f} {currency}"
+        f"{extra_note}"
     )
     try:
         import requests
@@ -526,6 +533,35 @@ def _ensure_schema(con):
     con.commit()
 
 
+_GAP_RE = re.compile(r"GAP:\s*-%([0-9.]+)")
+
+
+def _trade_gap_pct(t):
+    """Return the realized slippage % of a STOP_LOSS trade, or None.
+
+    New trades carry an explicit ``STOP_LOSS | GAP: -%X.XX`` note; older spot /
+    BIST records are inferred from their price-based pnl_pct.
+    """
+    reason = str(t.get("exit_reason") or "")
+    m = _GAP_RE.search(reason)
+    if m:
+        try:
+            return float(m.group(1))
+        except ValueError:
+            return None
+    if reason.upper().startswith("STOP_LOSS"):
+        market = str(t.get("market") or "").upper()
+        try:
+            loss = abs(float(t.get("pnl_pct") or 0))
+        except (TypeError, ValueError):
+            return None
+        if market == "BIST" and loss >= 5.5:
+            return loss
+        if market == "CRYPTO" and loss >= 2.4:
+            return loss
+    return None
+
+
 @app.route("/")
 def index():
     _pull_latest_db()
@@ -540,6 +576,8 @@ def index():
     raw_positions = cur.execute("SELECT * FROM positions").fetchall()
     trade_rows = cur.execute("SELECT * FROM trades ORDER BY id DESC LIMIT 30").fetchall()
     trades = [dict(r) for r in trade_rows]
+    for t in trades:
+        t["gap_pct"] = _trade_gap_pct(t)
     radar = cur.execute("SELECT * FROM radar").fetchall()
     con.close()
 
@@ -784,6 +822,18 @@ def api_auto_sell():
         if requested_reason in AUTO_EXIT_REASONS and requested_reason == computed:
             reason = requested_reason
 
+        # Stop-loss slippage / gap detection (same thresholds as live_runner).
+        gap_note = ""
+        if computed == "STOP_LOSS":
+            is_gap, actual_gap, target_gap = detect_stop_slippage(
+                market, entry, price, direction,
+                cfg.get("strategy", {}).get("risk_rules", {}),
+            )
+            if is_gap:
+                reason = f"STOP_LOSS | GAP: -%{actual_gap:.2f}"
+                gap_note = (f"\n⚠️ Uyarı: Hedef stop (-%{target_gap:.2f}) "
+                            f"ani hareketle aşıldı (-%{actual_gap:.2f})")
+
         saved_token = pm.telegram_token
         pm.telegram_token = None  # suppress generic message; we send a dedicated one
         try:
@@ -792,7 +842,7 @@ def api_auto_sell():
             pm.telegram_token = saved_token
         if not trade:
             return jsonify(sold=False, reason="sell_failed", net_pnl_usd=round(net, 2))
-        _send_manual_sell_tg(cfg, trade, price, reason=reason)
+        _send_manual_sell_tg(cfg, trade, price, reason=reason, extra_note=gap_note)
         _persist_db()
         logger.info(f"AUTO SELL {market} {symbol} @ {price} reason={reason} net={net:+.2f}$")
         return jsonify(
