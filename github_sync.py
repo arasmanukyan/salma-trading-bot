@@ -286,23 +286,6 @@ def merge_remote_into_local(db_path=DEFAULT_DB_PATH, scan_start_iso="",
             if key in local_pos:
                 final_pos[key] = local_pos[key]
 
-        # Cash effect of the trades that only exist on our side.
-        deltas = {}
-        for t in missing:
-            delta = t["net_amount"] if t["side"] == "SELL" else -t["net_amount"]
-            deltas[t["market"]] = deltas.get(t["market"], 0.0) + delta
-
-        # Remote balance is the base; apply only the trades it has not seen yet.
-        remote_bal = {
-            r["market"]: float(r["current_balance"] or 0)
-            for r in lc.execute("SELECT market, current_balance FROM rem.balances")
-        }
-        for market, base in remote_bal.items():
-            lc.execute(
-                "UPDATE balances SET current_balance = ? WHERE market = ?",
-                (base + deltas.get(market, 0.0), market),
-            )
-
         tcols = _table_cols(lc, "trades")
         tmarks = ",".join("?" for _ in tcols)
         # Only remote-only trades need inserting; local-only ones are already here.
@@ -310,6 +293,23 @@ def merge_remote_into_local(db_path=DEFAULT_DB_PATH, scan_start_iso="",
             lc.execute(
                 f"INSERT INTO trades ({','.join(tcols)}) VALUES ({tmarks})",
                 tuple(t.get(c) for c in tcols),
+            )
+
+        # Rebuild cash from the merged trade ledger (leverage-safe). Futures
+        # BUYs store their margin as negative net_amount, so a naive
+        # "base + delta" merge could credit the leveraged notional.
+        for market, initial in lc.execute(
+                "SELECT market, initial_balance FROM balances").fetchall():
+            buys = lc.execute(
+                "SELECT COALESCE(SUM(ABS(net_amount)), 0) FROM trades "
+                "WHERE market = ? AND side = 'BUY'", (market,)).fetchone()[0]
+            sells = lc.execute(
+                "SELECT COALESCE(SUM(net_amount), 0) FROM trades "
+                "WHERE market = ? AND side = 'SELL'", (market,)).fetchone()[0]
+            cash = float(initial or 0.0) + float(sells or 0.0) - float(buys or 0.0)
+            lc.execute(
+                "UPDATE balances SET current_balance = ? WHERE market = ?",
+                (round(cash, 8), market),
             )
 
         pcols = _table_cols(lc, "positions")

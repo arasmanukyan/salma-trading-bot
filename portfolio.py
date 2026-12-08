@@ -285,6 +285,34 @@ class PortfolioManager:
                   datetime.now(self.timezone).isoformat()))
             conn.commit()
 
+    def recompute_balances_from_trades(self):
+        """Rebuild every market's cash from the trade ledger.
+
+        cash = initial_balance + Σ SELL net_amount − Σ |BUY net_amount|
+
+        This is leverage-safe: a futures BUY stores its margin (and opening
+        fee) as a negative ``net_amount`` and a close stores
+        ``margin + realized_pnl − close_fee`` as a positive one, so no trade
+        is ever credited/debited at notional value.
+        """
+        with sqlite3.connect(self.db_path) as conn:
+            cursor = conn.cursor()
+            for market, initial in cursor.execute(
+                    "SELECT market, initial_balance FROM balances").fetchall():
+                buys = cursor.execute(
+                    "SELECT COALESCE(SUM(ABS(net_amount)), 0) FROM trades "
+                    "WHERE market = ? AND side = 'BUY'", (market,)).fetchone()[0]
+                sells = cursor.execute(
+                    "SELECT COALESCE(SUM(net_amount), 0) FROM trades "
+                    "WHERE market = ? AND side = 'SELL'", (market,)).fetchone()[0]
+                cash = float(initial or 0.0) + float(sells or 0.0) - float(buys or 0.0)
+                cursor.execute(
+                    "UPDATE balances SET current_balance = ?, updated_at = ? WHERE market = ?",
+                    (round(cash, 8), datetime.now(self.timezone).isoformat(), market))
+                logger.info(f"Balance reconstructed [{market}]: {cash:.8f}")
+            conn.commit()
+        self._load_balances()
+
     def get_balance(self, market: str) -> float:
         """Get current balance for a market."""
         return self.balances.get(market, {}).get('current_balance', 0.0)
@@ -469,17 +497,19 @@ class PortfolioManager:
         strong_lev = min(3, int(mcfg.get("strong_leverage", 3)))
         min_margin = float(mcfg.get("min_margin_usd", 100.0))
         atr_pct = (float(atr or 0) / price) if price else 1.0
+        rate = float(mcfg.get("commission_rate", 0.0004))
 
         strong = (float(score or 0) >= float(mcfg.get("strong_min_score", 80))
                   and atr_pct <= float(mcfg.get("strong_max_atr_pct", 0.015)))
         if strong and cash >= strong_margin:
-            margin, leverage = strong_margin, strong_lev
+            leverage = strong_lev
+            margin = min(strong_margin, cash / (1.0 + leverage * rate))
         else:
-            margin = min(standard_margin, cash)
-            if margin < min_margin:
-                return None
             leverage = 3 if atr_pct <= float(mcfg.get("standard_max_atr_pct", 0.03)) else 2
             leverage = min(leverage, 3)
+            margin = min(standard_margin, cash / (1.0 + leverage * rate))
+            if margin < min_margin:
+                return None
 
         return {
             "margin_usd": round(margin, 2),
@@ -506,12 +536,13 @@ class PortfolioManager:
         if len(self.get_open_positions(market)) >= self.market_max_positions(market):
             return None
         margin_usd = float(margin_usd)
-        if margin_usd <= 0 or margin_usd > self.get_balance(market):
+        open_fee = self.calculate_commission(market, price * quantity)
+        if margin_usd <= 0 or (margin_usd + open_fee) > self.get_balance(market):
             return None
 
         liq = self.calculate_liquidation_price(price, leverage, direction)
-        # Margin leaves the free cash; the fee is charged on close.
-        self.balances[market]['current_balance'] -= margin_usd
+        # Only the isolated margin (plus the opening fee) leaves free cash.
+        self.balances[market]['current_balance'] -= (margin_usd + open_fee)
         self._save_balance(market)
 
         trade = Trade(
@@ -522,8 +553,8 @@ class PortfolioManager:
             side='BUY',
             quantity=quantity,
             price=price,
-            commission=0.0,
-            net_amount=-margin_usd,
+            commission=open_fee,
+            net_amount=-(margin_usd + open_fee),
             balance_after=self.balances[market]['current_balance'],
             pnl=0.0,
             pnl_pct=0.0,
