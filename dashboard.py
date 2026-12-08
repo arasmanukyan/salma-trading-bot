@@ -67,7 +67,13 @@ h2{font-size:clamp(15px,2vw,20px)}
 .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:16px;margin-bottom:24px}
 .card{background:#161b22;border:1px solid #30363d;border-radius:10px;padding:18px}
 .card h3{margin:0 0 8px 0;color:#8b949e;font-size:13px;text-transform:uppercase;letter-spacing:.02em}
-.val{font-size:26px;font-weight:700;color:#fff;word-break:break-word}
+.val{font-size:26px;font-weight:700;color:#fff;word-break:break-word;border-radius:6px;padding:2px 4px;margin-left:-4px}
+.eq-base{color:#8b949e;font-size:12px;margin-top:2px}
+.substat{font-size:12px;margin-top:6px;line-height:1.35;color:#8b949e}
+@keyframes flashUp{0%{background:rgba(63,185,80,.40)}100%{background:transparent}}
+@keyframes flashDown{0%{background:rgba(248,81,73,.40)}100%{background:transparent}}
+.flash-up{animation:flashUp 1.1s ease-out}
+.flash-down{animation:flashDown 1.1s ease-out}
 .pos{color:#3fb950} .neg{color:#f85149}
 .badge{display:inline-block;padding:3px 10px;border-radius:999px;font-size:12px;font-weight:700;letter-spacing:.02em;white-space:nowrap}
 .badge-buy{background:rgba(63,185,80,.15);color:#3fb950;border:1px solid rgba(63,185,80,.4)}
@@ -116,9 +122,26 @@ form.inline{margin:0}
 <h1>SALMA v3.0 + Twin Range Filter - Canlı Kontrol Paneli</h1>
 <div class="sub">BIST Limit: Maks 3 işlem (100.000 TL) | Spot Limit: Maks 4 işlem (1.500 $) | Futures: Maks 2 işlem (500 $, max 3x) | Otomatik Yenileme: 30 sn | Canlı fiyat: 15 sn</div>
 <div class="grid">
-  <div class="card"><h3>BIST Kasa (TRY)</h3><div class="val">{{ "%.2f"|format(bist_bal) }} TL</div></div>
-  <div class="card"><h3>SPOT KASA (USDT)</h3><div class="val">{{ "%.2f"|format(crypto_bal) }} $</div></div>
-  <div class="card"><h3>FUTURES KASA (USDT)</h3><div class="val">{{ "%.2f"|format(futures_bal) }} $</div></div>
+{% macro eqcard(title, key) %}
+{% set s = stats[key] %}
+{% set osign = '+' if s.unrealized_pnl >= 0 else '-' %}
+{% set tsign = '+' if s.total_pnl >= 0 else '-' %}
+{% set psign = '+' if s.total_pnl_pct >= 0 else '-' %}
+  <div class="card">
+    <h3>{{ title }} · Canlı Özkaynak</h3>
+    <div class="val" id="eq-{{ key }}" data-value="{{ s.live_equity }}">{{ s.live_equity|fmt_money }} {{ s.cur_symbol }}</div>
+    <div class="eq-base">Başlangıç: {{ s.initial_balance|fmt_money }} {{ s.cur_symbol }}</div>
+    {% if s.open_count > 0 %}
+    <div class="substat {{ 'pos' if s.unrealized_pnl >= 0 else 'neg' }}" id="open-{{ key }}">Açık Pozisyon K/Z: {{ osign }}{{ s.unrealized_pnl|abs|fmt_money }} {{ s.cur_symbol }}</div>
+    {% else %}
+    <div class="substat" id="open-{{ key }}">Açık işlem yok</div>
+    {% endif %}
+    <div class="substat {{ 'pos' if s.total_pnl >= 0 else 'neg' }}" id="total-{{ key }}">Başlangıca Göre: {{ tsign }}{{ s.total_pnl|abs|fmt_money }} {{ s.cur_symbol }} ({{ psign }}%{{ "%.2f"|format(s.total_pnl_pct|abs) }}) · Boş Nakit: {{ s.cash|fmt_money }} {{ s.cur_symbol }}</div>
+  </div>
+{% endmacro %}
+  {{ eqcard('BIST KASA (TRY)', 'BIST') }}
+  {{ eqcard('SPOT KASA (USDT)', 'CRYPTO') }}
+  {{ eqcard('FUTURES KASA (USDT)', 'FUTURES') }}
   <div class="card"><h3>BIST Açık Pozisyon</h3><div class="val">{{ bist_pos }} / 3</div></div>
   <div class="card"><h3>SPOT Açık Pozisyon</h3><div class="val">{{ crypto_pos }} / 4</div></div>
   <div class="card"><h3>FUTURES Açık Pozisyon</h3><div class="val">{{ futures_pos }} / 2</div></div>
@@ -230,6 +253,54 @@ async function toggleTp(idx, market, symbol, enable) {
 function money(n) {
   return Number(n).toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2});
 }
+function signed(n) { return n >= 0 ? '+' : '-'; }
+function flashEl(el, up) {
+  el.classList.remove('flash-up', 'flash-down');
+  void el.offsetWidth;
+  el.classList.add(up ? 'flash-up' : 'flash-down');
+  setTimeout(function() { el.classList.remove('flash-up', 'flash-down'); }, 1100);
+}
+function updateMarkets(markets) {
+  Object.keys(markets || {}).forEach(function(key) {
+    const s = markets[key];
+    const sym = s.cur_symbol || (key === 'BIST' ? '₺' : '$');
+    const eq = document.getElementById('eq-' + key);
+    if (eq) {
+      const prev = (eq.dataset.value !== undefined && eq.dataset.value !== '')
+        ? parseFloat(eq.dataset.value) : null;
+      eq.textContent = money(s.live_equity) + ' ' + sym;
+      if (prev !== null && Number(s.live_equity) !== prev) flashEl(eq, Number(s.live_equity) > prev);
+      eq.dataset.value = s.live_equity;
+    }
+    const op = document.getElementById('open-' + key);
+    if (op) {
+      if (s.open_count > 0) {
+        op.textContent = 'Açık Pozisyon K/Z: ' + signed(s.unrealized_pnl) +
+          money(Math.abs(s.unrealized_pnl)) + ' ' + sym;
+        op.className = 'substat ' + (s.unrealized_pnl >= 0 ? 'pos' : 'neg');
+      } else {
+        op.textContent = 'Açık işlem yok';
+        op.className = 'substat';
+      }
+    }
+    const tp = document.getElementById('total-' + key);
+    if (tp) {
+      tp.textContent = 'Başlangıca Göre: ' + signed(s.total_pnl) +
+        money(Math.abs(s.total_pnl)) + ' ' + sym +
+        ' (' + signed(s.total_pnl_pct) + '%' + Math.abs(s.total_pnl_pct).toFixed(2) + ')' +
+        ' · Boş Nakit: ' + money(s.cash) + ' ' + sym;
+      tp.className = 'substat ' + (s.total_pnl >= 0 ? 'pos' : 'neg');
+    }
+  });
+}
+async function refreshMarkets() {
+  try {
+    const res = await fetch('/api/positions/pnl');
+    if (!res.ok) return;
+    const data = await res.json();
+    updateMarkets(data.markets || {});
+  } catch (e) {}
+}
 async function autoSell(market, symbol, cell) {
   const key = market + '|' + symbol;
   if (TP_PENDING[key]) return;
@@ -260,6 +331,8 @@ async function autoSell(market, symbol, cell) {
   TP_PENDING[key] = false;
 }
 async function refreshPnl() {
+  // Live equity cards (cash + open position value) for every market.
+  await refreshMarkets();
   // Every open position is checked against the full automatic exit rules
   // (tp switch, +4$ TP, +2$ breakeven lock, breakeven stop, -4$ stop loss)
   // even when the manual "Kâr Yakala" switch is off.
@@ -562,6 +635,47 @@ def _trade_gap_pct(t):
     return None
 
 
+def _market_stats(positions, cash_by_market, initial_by_market, cfg=None):
+    """Per-market live equity block: cash + open position value.
+
+    Open-position entry commissions are added back to cash so the equity view
+    matches "initial - position cost + current value" (the fee is realized only
+    when the position closes).
+    """
+    markets_cfg = (cfg or {}).get("markets", {})
+    stats = {}
+    for market in ("CRYPTO", "FUTURES", "BIST"):
+        ps = [p for p in positions if p["market"] == market]
+        cash = float(cash_by_market.get(market) or 0.0)
+        initial = float(initial_by_market.get(market) or 0.0)
+        mcfg = markets_cfg.get(market, {})
+        rate = float(mcfg.get("commission_rate", 0.0))
+        min_fee = float(mcfg.get("min_commission", 0.0))
+        entry_fees = 0.0
+        if market != "FUTURES":
+            for p in ps:
+                notional = float(p["entry_price"]) * float(p["quantity"])
+                entry_fees += max(notional * rate, min_fee)
+        cash_view = cash + entry_fees
+        open_value = sum(float(p["live_value"]) for p in ps)
+        unrealized = sum(float(p["pnl_amount"]) for p in ps)
+        live_equity = cash_view + open_value
+        total_pnl = live_equity - initial
+        stats[market] = {
+            "cash": round(cash_view, 2),
+            "real_cash": round(cash, 2),
+            "open_value": round(open_value, 2),
+            "live_equity": round(live_equity, 2),
+            "unrealized_pnl": round(unrealized, 2),
+            "total_pnl": round(total_pnl, 2),
+            "total_pnl_pct": round((total_pnl / initial * 100), 2) if initial else 0.0,
+            "initial_balance": round(initial, 2),
+            "open_count": len(ps),
+            "cur_symbol": "₺" if market == "BIST" else "$",
+        }
+    return stats
+
+
 @app.route("/")
 def index():
     _pull_latest_db()
@@ -570,8 +684,10 @@ def index():
     _ensure_schema(con)
     cfg = _load_config()
     cur = con.cursor()
-    bal_rows = cur.execute("SELECT market, currency, current_balance FROM balances").fetchall()
+    bal_rows = cur.execute(
+        "SELECT market, currency, initial_balance, current_balance FROM balances").fetchall()
     bals = {r["market"]: r["current_balance"] for r in bal_rows}
+    initials = {r["market"]: r["initial_balance"] for r in bal_rows}
     currencies = {r["market"]: r["currency"] for r in bal_rows}
     raw_positions = cur.execute("SELECT * FROM positions").fetchall()
     trade_rows = cur.execute("SELECT * FROM trades ORDER BY id DESC LIMIT 30").fetchall()
@@ -582,6 +698,7 @@ def index():
     con.close()
 
     positions = _build_positions(raw_positions, currencies, cfg)
+    market_stats = _market_stats(positions, bals, initials, cfg)
     bist_pos = sum(1 for p in positions if p["market"] == "BIST")
     crypto_pos = sum(1 for p in positions if p["market"] == "CRYPTO")
     futures_pos = sum(1 for p in positions if p["market"] == "FUTURES")
@@ -590,6 +707,7 @@ def index():
         bist_bal=bals.get("BIST", 100000.0),
         crypto_bal=bals.get("CRYPTO", 1500.0),
         futures_bal=bals.get("FUTURES", 500.0),
+        stats=market_stats,
         bist_pos=bist_pos, crypto_pos=crypto_pos, futures_pos=futures_pos,
         positions=positions, trades=trades, radar=radar,
     )
@@ -677,7 +795,14 @@ def api_positions_pnl():
     _pull_latest_db()
     pm, _ = _get_portfolio()
     out = []
+    markets_out = {}
     for market in ("CRYPTO", "FUTURES", "BIST"):
+        cash = float(pm.get_balance(market) or 0.0)
+        initial = float(pm.get_initial_balance(market) or 0.0)
+        open_sum = 0.0
+        unreal_sum = 0.0
+        entry_fees = 0.0
+        position_count = 0
         for pos in pm.get_open_positions(market):
             try:
                 price = _get_live_price(market, pos.symbol)
@@ -701,6 +826,11 @@ def api_positions_pnl():
                 pnl_pct = (gross / entry * 100) if entry > 0 else 0.0
             fee = pm.calculate_commission(market, price * qty)
             net = gross - fee
+            open_sum += live_value
+            unreal_sum += gross
+            position_count += 1
+            if market != "FUTURES":
+                entry_fees += pm.calculate_commission(market, entry * qty)
             out.append({
                 "market": market,
                 "symbol": pos.symbol,
@@ -720,7 +850,23 @@ def api_positions_pnl():
                 "tp_enabled": bool(int(pos.tp_switch_enabled or 0)),
                 "tp_target_usd": float(pos.tp_target_usd or 2.0),
             })
-    return jsonify(positions=out)
+        cash_view = cash + entry_fees
+        live_equity = cash_view + open_sum
+        total_pnl = live_equity - initial
+        markets_out[market] = {
+            "cash": round(cash_view, 2),
+            "real_cash": round(cash, 2),
+            "open_value": round(open_sum, 2),
+            "live_equity": round(live_equity, 2),
+            "unrealized_pnl": round(unreal_sum, 2),
+            "total_pnl": round(total_pnl, 2),
+            "total_pnl_pct": round((total_pnl / initial * 100), 2) if initial else 0.0,
+            "initial_balance": round(initial, 2),
+            "open_count": position_count,
+            "cur_symbol": "₺" if market == "BIST" else "$",
+            "currency": "TRY" if market == "BIST" else "USDT",
+        }
+    return jsonify(positions=out, markets=markets_out)
 
 
 AUTO_EXIT_REASONS = {"MANUAL_TP_SWITCH", "TAKE_PROFIT", "BREAKEVEN_STOP", "STOP_LOSS"}
