@@ -22,6 +22,26 @@ DB_PATH = os.environ.get("SALMA_DB_PATH", os.path.join(BASE_DIR, "trading_bot.db
 CONFIG_PATH = os.path.join(BASE_DIR, "config.json")
 
 TR_TZ = timezone(timedelta(hours=3))
+# Time the Spot (1500$) / Futures (500$) split went live (commit 68ae2dd).
+CASH_SPLIT_AT = "2026-12-07T16:19:01+03:00"
+
+
+def _ensure_started_at(con):
+    """Store a read-only cash start timestamp (never touches money values)."""
+    try:
+        rows = con.execute("SELECT market, started_at FROM balances").fetchall()
+    except sqlite3.OperationalError:
+        return
+    fallback = CASH_SPLIT_AT
+    for row in rows:
+        market, started = row[0], row[1]
+        if started:
+            continue
+        first = con.execute(
+            "SELECT MIN(timestamp) FROM trades WHERE market = ?", (market,)).fetchone()[0]
+        con.execute("UPDATE balances SET started_at = ? WHERE market = ?",
+                    (first or fallback, market))
+    con.commit()
 
 
 def fmt_dt(value):
@@ -137,6 +157,8 @@ form.inline{margin:0}
     <div class="substat" id="open-{{ key }}">Açık işlem yok</div>
     {% endif %}
     <div class="substat {{ 'pos' if s.total_pnl >= 0 else 'neg' }}" id="total-{{ key }}">Başlangıca Göre: {{ tsign }}{{ s.total_pnl|abs|fmt_money }} {{ s.cur_symbol }} ({{ psign }}%{{ "%.2f"|format(s.total_pnl_pct|abs) }}) · Boş Nakit: {{ s.cash|fmt_money }} {{ s.cur_symbol }}</div>
+    <div class="eq-base" id="started-{{ key }}">Başlangıç: {{ s.started_at_fmt }}</div>
+    <div class="substat" id="daily-{{ key }}">Süre &amp; Günlük Ort.: {{ "%.0f"|format(s.elapsed_hours) }} saat (Günlük Ort: {{ psign }}{{ s.daily_avg|abs|fmt_money }} {{ s.cur_symbol }} / {{ psign }}%{{ "%.2f"|format(s.daily_avg_pct|abs) }})</div>
   </div>
 {% endmacro %}
   {{ eqcard('BIST KASA (TRY)', 'BIST') }}
@@ -290,6 +312,14 @@ function updateMarkets(markets) {
         ' (' + signed(s.total_pnl_pct) + '%' + Math.abs(s.total_pnl_pct).toFixed(2) + ')' +
         ' · Boş Nakit: ' + money(s.cash) + ' ' + sym;
       tp.className = 'substat ' + (s.total_pnl >= 0 ? 'pos' : 'neg');
+    }
+    const st = document.getElementById('started-' + key);
+    if (st && s.started_at_fmt) st.textContent = 'Başlangıç: ' + s.started_at_fmt;
+    const dl = document.getElementById('daily-' + key);
+    if (dl && typeof s.elapsed_hours === 'number') {
+      dl.textContent = 'Süre & Günlük Ort.: ' + Math.round(s.elapsed_hours) + ' saat' +
+        ' (Günlük Ort: ' + signed(s.daily_avg) + money(Math.abs(s.daily_avg)) + ' ' + sym +
+        ' / ' + signed(s.daily_avg_pct) + '%' + Math.abs(s.daily_avg_pct).toFixed(2) + ')';
     }
   });
 }
@@ -598,6 +628,7 @@ def _ensure_schema(con):
         "ALTER TABLE trades ADD COLUMN leverage INTEGER DEFAULT 1",
         "ALTER TABLE trades ADD COLUMN margin_usd REAL DEFAULT 0",
         "ALTER TABLE trades ADD COLUMN liquidation_price REAL DEFAULT 0",
+        "ALTER TABLE balances ADD COLUMN started_at TEXT",
     ):
         try:
             con.execute(ddl)
@@ -635,7 +666,7 @@ def _trade_gap_pct(t):
     return None
 
 
-def _market_stats(positions, cash_by_market, initial_by_market, cfg=None):
+def _market_stats(positions, cash_by_market, initial_by_market, cfg=None, started_by_market=None):
     """Per-market live equity block: cash + open position value.
 
     Open-position entry commissions are added back to cash so the equity view
@@ -643,6 +674,8 @@ def _market_stats(positions, cash_by_market, initial_by_market, cfg=None):
     when the position closes).
     """
     markets_cfg = (cfg or {}).get("markets", {})
+    started_by_market = started_by_market or {}
+    now = datetime.now(TR_TZ)
     stats = {}
     for market in ("CRYPTO", "FUTURES", "BIST"):
         ps = [p for p in positions if p["market"] == market]
@@ -661,6 +694,20 @@ def _market_stats(positions, cash_by_market, initial_by_market, cfg=None):
         unrealized = sum(float(p["pnl_amount"]) for p in ps)
         live_equity = cash_view + open_value
         total_pnl = live_equity - initial
+        total_pnl_pct = (total_pnl / initial * 100) if initial else 0.0
+
+        started_raw = started_by_market.get(market) or CASH_SPLIT_AT
+        try:
+            started_dt = datetime.fromisoformat(str(started_raw).replace("Z", "+00:00"))
+            if started_dt.tzinfo is None:
+                started_dt = started_dt.replace(tzinfo=TR_TZ)
+        except (ValueError, TypeError):
+            started_dt = now
+        elapsed_hours = max(0.0, (now - started_dt.astimezone(TR_TZ)).total_seconds() / 3600.0)
+        days = elapsed_hours / 24.0
+        daily_avg = (total_pnl / days) if days > 0 else 0.0
+        daily_avg_pct = (total_pnl_pct / days) if days > 0 else 0.0
+
         stats[market] = {
             "cash": round(cash_view, 2),
             "real_cash": round(cash, 2),
@@ -668,10 +715,15 @@ def _market_stats(positions, cash_by_market, initial_by_market, cfg=None):
             "live_equity": round(live_equity, 2),
             "unrealized_pnl": round(unrealized, 2),
             "total_pnl": round(total_pnl, 2),
-            "total_pnl_pct": round((total_pnl / initial * 100), 2) if initial else 0.0,
+            "total_pnl_pct": round(total_pnl_pct, 2),
             "initial_balance": round(initial, 2),
             "open_count": len(ps),
             "cur_symbol": "₺" if market == "BIST" else "$",
+            "started_at": started_dt.isoformat(),
+            "started_at_fmt": fmt_dt(started_dt.isoformat()),
+            "elapsed_hours": round(elapsed_hours, 1),
+            "daily_avg": round(daily_avg, 2),
+            "daily_avg_pct": round(daily_avg_pct, 2),
         }
     return stats
 
@@ -682,12 +734,15 @@ def index():
     con = sqlite3.connect(DB_PATH)
     con.row_factory = sqlite3.Row  # Enable column name access
     _ensure_schema(con)
+    _ensure_started_at(con)
     cfg = _load_config()
     cur = con.cursor()
     bal_rows = cur.execute(
-        "SELECT market, currency, initial_balance, current_balance FROM balances").fetchall()
+        "SELECT market, currency, initial_balance, current_balance, started_at "
+        "FROM balances").fetchall()
     bals = {r["market"]: r["current_balance"] for r in bal_rows}
     initials = {r["market"]: r["initial_balance"] for r in bal_rows}
+    started = {r["market"]: r["started_at"] for r in bal_rows}
     currencies = {r["market"]: r["currency"] for r in bal_rows}
     raw_positions = cur.execute("SELECT * FROM positions").fetchall()
     trade_rows = cur.execute("SELECT * FROM trades ORDER BY id DESC LIMIT 30").fetchall()
@@ -698,7 +753,7 @@ def index():
     con.close()
 
     positions = _build_positions(raw_positions, currencies, cfg)
-    market_stats = _market_stats(positions, bals, initials, cfg)
+    market_stats = _market_stats(positions, bals, initials, cfg, started)
     bist_pos = sum(1 for p in positions if p["market"] == "BIST")
     crypto_pos = sum(1 for p in positions if p["market"] == "CRYPTO")
     futures_pos = sum(1 for p in positions if p["market"] == "FUTURES")
@@ -794,6 +849,15 @@ def _net_pnl_usd(pm, market, pos, price):
 def api_positions_pnl():
     _pull_latest_db()
     pm, _ = _get_portfolio()
+    started_map = {}
+    try:
+        con = sqlite3.connect(DB_PATH)
+        started_map = {r[0]: r[1] for r in con.execute(
+            "SELECT market, started_at FROM balances").fetchall()}
+        con.close()
+    except sqlite3.Error:
+        started_map = {}
+    now = datetime.now(TR_TZ)
     out = []
     markets_out = {}
     for market in ("CRYPTO", "FUTURES", "BIST"):
@@ -853,6 +917,18 @@ def api_positions_pnl():
         cash_view = cash + entry_fees
         live_equity = cash_view + open_sum
         total_pnl = live_equity - initial
+        total_pct = (total_pnl / initial * 100) if initial else 0.0
+        started_raw = started_map.get(market) or CASH_SPLIT_AT
+        try:
+            started_dt = datetime.fromisoformat(str(started_raw).replace("Z", "+00:00"))
+            if started_dt.tzinfo is None:
+                started_dt = started_dt.replace(tzinfo=TR_TZ)
+        except (ValueError, TypeError):
+            started_dt = now
+        elapsed_hours = max(0.0, (now - started_dt.astimezone(TR_TZ)).total_seconds() / 3600.0)
+        days = elapsed_hours / 24.0
+        daily_avg = (total_pnl / days) if days > 0 else 0.0
+        daily_avg_pct = (total_pct / days) if days > 0 else 0.0
         markets_out[market] = {
             "cash": round(cash_view, 2),
             "real_cash": round(cash, 2),
@@ -860,11 +936,16 @@ def api_positions_pnl():
             "live_equity": round(live_equity, 2),
             "unrealized_pnl": round(unreal_sum, 2),
             "total_pnl": round(total_pnl, 2),
-            "total_pnl_pct": round((total_pnl / initial * 100), 2) if initial else 0.0,
+            "total_pnl_pct": round(total_pct, 2),
             "initial_balance": round(initial, 2),
             "open_count": position_count,
             "cur_symbol": "₺" if market == "BIST" else "$",
             "currency": "TRY" if market == "BIST" else "USDT",
+            "started_at": started_dt.isoformat(),
+            "started_at_fmt": fmt_dt(started_dt.isoformat()),
+            "elapsed_hours": round(elapsed_hours, 1),
+            "daily_avg": round(daily_avg, 2),
+            "daily_avg_pct": round(daily_avg_pct, 2),
         }
     return jsonify(positions=out, markets=markets_out)
 
