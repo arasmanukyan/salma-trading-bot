@@ -24,6 +24,23 @@ CONFIG_PATH = os.path.join(BASE_DIR, "config.json")
 TR_TZ = timezone(timedelta(hours=3))
 # Time the Spot (1500$) / Futures (500$) split went live (commit 68ae2dd).
 CASH_SPLIT_AT = "2026-12-07T16:19:01+03:00"
+TRADES_PAGE_SIZE = 15
+
+
+def _page_numbers(current, total):
+    """Compact page list: 1 … current-1, current, current+1 … last."""
+    if total <= 7:
+        return list(range(1, total + 1))
+    wanted = {1, total, current - 1, current, current + 1}
+    nums = sorted(p for p in wanted if 1 <= p <= total)
+    out = []
+    prev = 0
+    for p in nums:
+        if prev and p - prev > 1:
+            out.append(None)
+        out.append(p)
+        prev = p
+    return out
 
 
 def _ensure_started_at(con):
@@ -119,6 +136,12 @@ th{background:#1f242c;color:#8b949e;white-space:nowrap}
 .tab:hover{color:#e6edf3;border-color:#58a6ff}
 .tab.active{background:#1f6feb;border-color:#1f6feb;color:#fff}
 .tab-count{opacity:.75;font-weight:400;margin-left:4px}
+.pager{display:flex;gap:6px;flex-wrap:wrap;align-items:center;justify-content:center;margin:-10px 0 26px}
+.pg{display:inline-block;min-width:36px;text-align:center;padding:7px 10px;border-radius:8px;border:1px solid #30363d;background:#161b22;color:#e6edf3;font-size:13px;text-decoration:none}
+.pg:hover{border-color:#58a6ff;color:#58a6ff}
+.pg.active{background:#1f6feb;border-color:#1f6feb;color:#fff;font-weight:700}
+.pg.disabled{opacity:.45;cursor:default;pointer-events:none}
+.pg.dots{border:0;background:transparent;color:#8b949e;min-width:20px}
 .lbl-short{display:none}
 form.inline{margin:0}
 @media (max-width:768px){
@@ -212,10 +235,11 @@ form.inline{margin:0}
 </tbody>
 </table>
 <h2>İşlem Geçmişi (Alım / Satım)</h2>
+<div class="eq-base" style="margin:-4px 0 10px">Başlangıç: {{ trade_start_fmt }}'den itibaren · {{ total_count }} işlem · Sayfa {{ page }} / {{ total_pages }}</div>
 <div class="tabs" id="tradeTabs">
-  <button type="button" class="tab active" data-filter="ALL" onclick="filterTrades('ALL', this)">Tümü<span class="tab-count" id="count-ALL"></span></button>
-  <button type="button" class="tab" data-filter="BUY" onclick="filterTrades('BUY', this)">Alım<span class="tab-count" id="count-BUY"></span></button>
-  <button type="button" class="tab" data-filter="SELL" onclick="filterTrades('SELL', this)">Satım<span class="tab-count" id="count-SELL"></span></button>
+  <a class="tab {{ 'active' if side_filter == 'ALL' else '' }}" href="{{ url_for('index', side='ALL', page=1) }}">Tümü<span class="tab-count"> ({{ trade_counts['ALL'] }})</span></a>
+  <a class="tab {{ 'active' if side_filter == 'BUY' else '' }}" href="{{ url_for('index', side='BUY', page=1) }}">Alım<span class="tab-count"> ({{ trade_counts['BUY'] }})</span></a>
+  <a class="tab {{ 'active' if side_filter == 'SELL' else '' }}" href="{{ url_for('index', side='SELL', page=1) }}">Satım<span class="tab-count"> ({{ trade_counts['SELL'] }})</span></a>
 </div>
 <table class="responsive" id="tradeTable">
 <thead><tr><th>Piyasa</th><th>Sembol</th><th>İşlem</th><th>Fiyat</th><th>Kâr/Zarar</th><th>Çıkış Sebebi</th><th>Zaman</th></tr></thead>
@@ -251,9 +275,19 @@ form.inline{margin:0}
   <td data-label="Zaman">{{ t.timestamp|fmt_dt }}</td>
 </tr>
 {% else %}<tr><td class="td-empty" colspan="7" style="color:#8b949e">Henüz tamamlanan işlem kaydı yok.</td></tr>{% endfor %}
-<tr id="tradeFilterEmpty" style="display:none"><td class="td-empty" colspan="7" style="color:#8b949e">Bu filtreye uygun işlem yok.</td></tr>
 </tbody>
 </table>
+{% if total_pages > 1 %}
+<div class="pager">
+  {% if page > 1 %}<a class="pg" href="{{ url_for('index', side=side_filter, page=page-1) }}">‹ Önceki</a>{% else %}<span class="pg disabled">‹ Önceki</span>{% endif %}
+  {% for p in page_numbers %}
+    {% if p is none %}<span class="pg dots">…</span>
+    {% elif p == page %}<span class="pg active">{{ p }}</span>
+    {% else %}<a class="pg" href="{{ url_for('index', side=side_filter, page=p) }}">{{ p }}</a>{% endif %}
+  {% endfor %}
+  {% if page < total_pages %}<a class="pg" href="{{ url_for('index', side=side_filter, page=page+1) }}">Sonraki ›</a>{% else %}<span class="pg disabled">Sonraki ›</span>{% endif %}
+</div>
+{% endif %}
 <h2>Canlı Trend Radarı (ALIM ADAYI / İZLEMEDE)</h2>
 <table class="responsive">
 <thead><tr><th>Piyasa</th><th>Sembol</th><th>Son Fiyat</th><th>Durum</th><th>Skor</th><th>Tarama Saati</th></tr></thead>
@@ -386,40 +420,6 @@ async function refreshPnl() {
     await autoSell(parts[0], parts.slice(1).join('|'), cell);
   }
 }
-function filterTrades(filter, btn) {
-  const rows = document.querySelectorAll('#tradeTable tbody tr[data-side]');
-  let visible = 0;
-  rows.forEach(function(row) {
-    const show = (filter === 'ALL' || row.getAttribute('data-side') === filter);
-    row.style.display = show ? '' : 'none';
-    if (show) visible++;
-  });
-  document.querySelectorAll('#tradeTabs .tab').forEach(function(b) {
-    b.classList.toggle('active', b === btn);
-  });
-  const empty = document.getElementById('tradeFilterEmpty');
-  if (empty) empty.style.display = visible ? 'none' : '';
-  try { localStorage.setItem('tradeFilter', filter); } catch (e) {}
-}
-function initTradeTabs() {
-  const rows = document.querySelectorAll('#tradeTable tbody tr[data-side]');
-  let buy = 0, sell = 0;
-  rows.forEach(function(r) {
-    if (r.getAttribute('data-side') === 'SELL') sell++; else buy++;
-  });
-  const ca = document.getElementById('count-ALL');
-  const cb = document.getElementById('count-BUY');
-  const cs = document.getElementById('count-SELL');
-  if (ca) ca.textContent = ' (' + (buy + sell) + ')';
-  if (cb) cb.textContent = ' (' + buy + ')';
-  if (cs) cs.textContent = ' (' + sell + ')';
-  let saved = 'ALL';
-  try { saved = localStorage.getItem('tradeFilter') || 'ALL'; } catch (e) {}
-  const btn = document.querySelector('#tradeTabs .tab[data-filter="' + saved + '"]')
-    || document.querySelector('#tradeTabs .tab');
-  filterTrades(saved, btn);
-}
-initTradeTabs();
 setInterval(refreshPnl, 15000);
 </script>
 </body></html>"""
@@ -791,10 +791,52 @@ def index():
     started = {r["market"]: r["started_at"] for r in bal_rows}
     currencies = {r["market"]: r["currency"] for r in bal_rows}
     raw_positions = cur.execute("SELECT * FROM positions").fetchall()
-    trade_rows = cur.execute("SELECT * FROM trades ORDER BY id DESC LIMIT 30").fetchall()
+
+    # Trade history: from the cash-split start onwards, server-side paging/filter.
+    start_candidates = [CASH_SPLIT_AT] + [v for v in started.values() if v]
+    start_iso = min(start_candidates)
+    side_filter = (request.args.get("side") or "ALL").upper()
+    if side_filter not in ("ALL", "BUY", "SELL"):
+        side_filter = "ALL"
+    try:
+        page = int(request.args.get("page", 1))
+    except (TypeError, ValueError):
+        page = 1
+    page = max(1, page)
+
+    base_where = "timestamp >= ?"
+    base_args = [start_iso]
+    where = base_where
+    where_args = list(base_args)
+    if side_filter != "ALL":
+        where += " AND side LIKE ?"
+        where_args.append(side_filter + "%")
+
+    total_count = cur.execute(
+        f"SELECT COUNT(*) FROM trades WHERE {where}", where_args).fetchone()[0]
+    total_pages = max(1, (total_count + TRADES_PAGE_SIZE - 1) // TRADES_PAGE_SIZE)
+    page = min(page, total_pages)
+    offset = (page - 1) * TRADES_PAGE_SIZE
+
+    trade_rows = cur.execute(
+        f"SELECT * FROM trades WHERE {where} ORDER BY id DESC LIMIT ? OFFSET ?",
+        where_args + [TRADES_PAGE_SIZE, offset]).fetchall()
     trades = [dict(r) for r in trade_rows]
     for t in trades:
         t["gap_pct"] = _trade_gap_pct(t)
+
+    trade_counts = {
+        "ALL": cur.execute(
+            f"SELECT COUNT(*) FROM trades WHERE {base_where}", base_args).fetchone()[0],
+        "BUY": cur.execute(
+            f"SELECT COUNT(*) FROM trades WHERE {base_where} AND side LIKE 'BUY%'",
+            base_args).fetchone()[0],
+        "SELL": cur.execute(
+            f"SELECT COUNT(*) FROM trades WHERE {base_where} AND side LIKE 'SELL%'",
+            base_args).fetchone()[0],
+    }
+    page_numbers = _page_numbers(page, total_pages)
+
     radar = cur.execute("SELECT * FROM radar").fetchall()
     con.close()
 
@@ -811,6 +853,9 @@ def index():
         stats=market_stats,
         bist_pos=bist_pos, crypto_pos=crypto_pos, futures_pos=futures_pos,
         positions=positions, trades=trades, radar=radar,
+        side_filter=side_filter, trade_counts=trade_counts,
+        page=page, total_pages=total_pages, total_count=total_count,
+        page_numbers=page_numbers, trade_start_fmt=fmt_dt(start_iso),
     )
 
 
