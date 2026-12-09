@@ -114,6 +114,11 @@ th{background:#1f242c;color:#8b949e;white-space:nowrap}
 .btn-tp.on{background:#238636}
 .btn-tp:hover{filter:brightness(1.15)}
 .tp-hint{color:#8b949e;font-size:11px}
+.tabs{display:flex;gap:8px;margin:0 0 12px;flex-wrap:wrap}
+.tab{background:#161b22;color:#8b949e;border:1px solid #30363d;border-radius:8px;padding:8px 16px;font-size:13px;font-weight:600;cursor:pointer;transition:background .15s,color .15s}
+.tab:hover{color:#e6edf3;border-color:#58a6ff}
+.tab.active{background:#1f6feb;border-color:#1f6feb;color:#fff}
+.tab-count{opacity:.75;font-weight:400;margin-left:4px}
 .lbl-short{display:none}
 form.inline{margin:0}
 @media (max-width:768px){
@@ -207,11 +212,17 @@ form.inline{margin:0}
 </tbody>
 </table>
 <h2>İşlem Geçmişi (Alım / Satım)</h2>
-<table class="responsive">
+<div class="tabs" id="tradeTabs">
+  <button type="button" class="tab active" data-filter="ALL" onclick="filterTrades('ALL', this)">Tümü<span class="tab-count" id="count-ALL"></span></button>
+  <button type="button" class="tab" data-filter="BUY" onclick="filterTrades('BUY', this)">Alım<span class="tab-count" id="count-BUY"></span></button>
+  <button type="button" class="tab" data-filter="SELL" onclick="filterTrades('SELL', this)">Satım<span class="tab-count" id="count-SELL"></span></button>
+</div>
+<table class="responsive" id="tradeTable">
 <thead><tr><th>Piyasa</th><th>Sembol</th><th>İşlem</th><th>Fiyat</th><th>Kâr/Zarar</th><th>Çıkış Sebebi</th><th>Zaman</th></tr></thead>
 <tbody>
 {% for t in trades %}
-<tr>
+{% set tside = 'SELL' if t.side and t.side.upper().startswith('SELL') else 'BUY' %}
+<tr data-side="{{ tside }}">
   <td data-label="Piyasa">
     {% if t.market == 'FUTURES' %}
       <span class="badge {{ 'badge-fut-long' if (t.direction or 'LONG') == 'LONG' else 'badge-fut-short' }}">FUTURES · {{ t.direction or 'LONG' }} {{ t.leverage or 1 }}x</span>
@@ -240,6 +251,7 @@ form.inline{margin:0}
   <td data-label="Zaman">{{ t.timestamp|fmt_dt }}</td>
 </tr>
 {% else %}<tr><td class="td-empty" colspan="7" style="color:#8b949e">Henüz tamamlanan işlem kaydı yok.</td></tr>{% endfor %}
+<tr id="tradeFilterEmpty" style="display:none"><td class="td-empty" colspan="7" style="color:#8b949e">Bu filtreye uygun işlem yok.</td></tr>
 </tbody>
 </table>
 <h2>Canlı Trend Radarı (ALIM ADAYI / İZLEMEDE)</h2>
@@ -374,6 +386,40 @@ async function refreshPnl() {
     await autoSell(parts[0], parts.slice(1).join('|'), cell);
   }
 }
+function filterTrades(filter, btn) {
+  const rows = document.querySelectorAll('#tradeTable tbody tr[data-side]');
+  let visible = 0;
+  rows.forEach(function(row) {
+    const show = (filter === 'ALL' || row.getAttribute('data-side') === filter);
+    row.style.display = show ? '' : 'none';
+    if (show) visible++;
+  });
+  document.querySelectorAll('#tradeTabs .tab').forEach(function(b) {
+    b.classList.toggle('active', b === btn);
+  });
+  const empty = document.getElementById('tradeFilterEmpty');
+  if (empty) empty.style.display = visible ? 'none' : '';
+  try { localStorage.setItem('tradeFilter', filter); } catch (e) {}
+}
+function initTradeTabs() {
+  const rows = document.querySelectorAll('#tradeTable tbody tr[data-side]');
+  let buy = 0, sell = 0;
+  rows.forEach(function(r) {
+    if (r.getAttribute('data-side') === 'SELL') sell++; else buy++;
+  });
+  const ca = document.getElementById('count-ALL');
+  const cb = document.getElementById('count-BUY');
+  const cs = document.getElementById('count-SELL');
+  if (ca) ca.textContent = ' (' + (buy + sell) + ')';
+  if (cb) cb.textContent = ' (' + buy + ')';
+  if (cs) cs.textContent = ' (' + sell + ')';
+  let saved = 'ALL';
+  try { saved = localStorage.getItem('tradeFilter') || 'ALL'; } catch (e) {}
+  const btn = document.querySelector('#tradeTabs .tab[data-filter="' + saved + '"]')
+    || document.querySelector('#tradeTabs .tab');
+  filterTrades(saved, btn);
+}
+initTradeTabs();
 setInterval(refreshPnl, 15000);
 </script>
 </body></html>"""
