@@ -1,6 +1,7 @@
 ﻿import os
 import re
 import json
+import time
 import sqlite3
 import logging
 import subprocess
@@ -142,8 +143,37 @@ th{background:#1f242c;color:#8b949e;white-space:nowrap}
 .pg.active{background:#1f6feb;border-color:#1f6feb;color:#fff;font-weight:700}
 .pg.disabled{opacity:.45;cursor:default;pointer-events:none}
 .pg.dots{border:0;background:transparent;color:#8b949e;min-width:20px}
+.layout{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.02fr);gap:18px;align-items:start;margin-bottom:24px}
+.col{display:flex;flex-direction:column;gap:16px;min-width:0}
+.pos-strip{margin-top:12px;padding-top:10px;border-top:1px dashed #30363d;display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:12px}
+.poschip{display:inline-flex;align-items:center;gap:6px;background:#0d1117;border:1px solid #30363d;border-radius:8px;padding:4px 7px;font-size:12px;white-space:nowrap}
+.poschip .pcdir{color:#8b949e;font-size:11px}
+.pcclose{background:#da3633;color:#fff;border:0;border-radius:5px;padding:3px 7px;font-size:11px;font-weight:700;cursor:pointer}
+.pcclose:hover{background:#f85149}
+.pcform{margin:0;display:inline}
+.pc-empty{color:#8b949e}
+.chart-card{padding:16px}
+.chart-head{display:flex;justify-content:space-between;align-items:flex-start;gap:10px;margin-bottom:8px}
+.ch-title{font-weight:800;font-size:15px;color:#fff}
+.ch-sub{font-size:11px;color:#8b949e;margin-top:2px}
+.chart-quote{text-align:right}
+.ch-price{display:block;font-size:18px;font-weight:800;color:#fff}
+.ch-change{display:inline-block;margin-top:3px;font-size:12px;font-weight:700;border-radius:999px;padding:2px 9px}
+.ch-change.up{background:rgba(63,185,80,.15);color:#3fb950;border:1px solid rgba(63,185,80,.45)}
+.ch-change.down{background:rgba(248,81,73,.15);color:#f85149;border:1px solid rgba(248,81,73,.45)}
+.ch-change.flat{background:rgba(139,148,158,.12);color:#8b949e;border:1px solid #30363d}
+.chart-box{height:190px;position:relative}
+.chart-box canvas{width:100%!important;height:100%!important}
+.tf-btns{display:flex;gap:6px;margin-top:10px;flex-wrap:wrap}
+.tf{background:#0d1117;border:1px solid #30363d;color:#8b949e;border-radius:7px;padding:6px 12px;font-size:12px;font-weight:600;cursor:pointer}
+.tf:hover{color:#e6edf3;border-color:#58a6ff}
+.tf.active{background:#1f6feb;border-color:#1f6feb;color:#fff}
 .lbl-short{display:none}
 form.inline{margin:0}
+@media (max-width:980px){
+  .layout{grid-template-columns:1fr}
+  .chart-box{height:180px}
+}
 @media (max-width:768px){
   body{padding:12px}
   h1{font-size:18px}
@@ -169,7 +199,8 @@ form.inline{margin:0}
 </style></head><body>
 <h1>SALMA v3.0 + Twin Range Filter - Canlı Kontrol Paneli</h1>
 <div class="sub">BIST Limit: Maks 3 işlem (100.000 TL) | Spot Limit: Maks 4 işlem (1.500 $) | Futures: Maks 2 işlem (500 $, max 3x) | Otomatik Yenileme: 30 sn | Canlı fiyat: 15 sn</div>
-<div class="grid">
+<div class="layout">
+  <div class="col">
 {% macro eqcard(title, key) %}
 {% set s = stats[key] %}
 {% set osign = '+' if s.unrealized_pnl >= 0 else '-' %}
@@ -187,14 +218,70 @@ form.inline{margin:0}
     <div class="substat {{ 'pos' if s.total_pnl >= 0 else 'neg' }}" id="total-{{ key }}">Başlangıca Göre: {{ tsign }}{{ s.total_pnl|abs|fmt_money }} {{ s.cur_symbol }} ({{ psign }}%{{ "%.2f"|format(s.total_pnl_pct|abs) }}) · Boş Nakit: {{ s.cash|fmt_money }} {{ s.cur_symbol }}</div>
     <div class="eq-base" id="started-{{ key }}">Başlangıç: {{ s.started_at_fmt }}</div>
     <div class="substat" id="daily-{{ key }}">Süre &amp; Günlük Ort.: {{ "%.0f"|format(s.elapsed_hours) }} saat (Günlük Ort: {{ psign }}{{ s.daily_avg|abs|fmt_money }} {{ s.cur_symbol }} / {{ psign }}%{{ "%.2f"|format(s.daily_avg_pct|abs) }})</div>
+    <div class="pos-strip" id="posstrip-{{ key }}">
+    {% set mine = positions | selectattr('market', 'equalto', key) | list %}
+    {% if mine %}
+      {% for p in mine %}
+      <span class="poschip">
+        <b>{{ p.symbol }}</b>
+        <span class="pcdir">{% if p.is_futures %}{{ p.direction }} {{ p.leverage }}x{% else %}ALIM{% endif %}</span>
+        <span class="{{ 'pos' if p.pnl_amount >= 0 else 'neg' }}">{{ '+' if p.pnl_amount >= 0 else '-' }}{{ p.pnl_amount|abs|fmt_money }} {{ p.cur_symbol }}</span>
+        <form method="post" action="{{ url_for('close_position') }}" class="pcform">
+          <input type="hidden" name="market" value="{{ p.market }}">
+          <input type="hidden" name="symbol" value="{{ p.symbol }}">
+          <button type="submit" class="pcclose">Kapat</button>
+        </form>
+      </span>
+      {% endfor %}
+    {% else %}
+      <span class="pc-empty">Açık Pozisyon: Yok</span>
+    {% endif %}
+    </div>
   </div>
 {% endmacro %}
-  {{ eqcard('BIST KASA (TRY)', 'BIST') }}
-  {{ eqcard('SPOT KASA (USDT)', 'CRYPTO') }}
-  {{ eqcard('FUTURES KASA (USDT)', 'FUTURES') }}
-  <div class="card"><h3>BIST Açık Pozisyon</h3><div class="val">{{ bist_pos }} / 3</div></div>
-  <div class="card"><h3>SPOT Açık Pozisyon</h3><div class="val">{{ crypto_pos }} / 4</div></div>
-  <div class="card"><h3>FUTURES Açık Pozisyon</h3><div class="val">{{ futures_pos }} / 2</div></div>
+    {{ eqcard('SPOT KASA ($)', 'CRYPTO') }}
+    {{ eqcard('FUTURES KASA ($)', 'FUTURES') }}
+    {{ eqcard('BIST KASA (₺)', 'BIST') }}
+  </div>
+
+  <div class="col">
+    <div class="card chart-card">
+      <div class="chart-head">
+        <div><div class="ch-title">BTC / USDT</div><div class="ch-sub">Kripto Lideri</div></div>
+        <div class="chart-quote"><span class="ch-price" id="px-BTCUSDT">—</span><span class="ch-change flat" id="chg-BTCUSDT">—</span></div>
+      </div>
+      <div class="chart-box"><canvas id="chart-BTCUSDT"></canvas></div>
+      <div class="tf-btns">
+        <button type="button" class="tf active" data-symbol="BTCUSDT" data-interval="1h" onclick="setTf('BTCUSDT','1h',this)">1 Saat (1S)</button>
+        <button type="button" class="tf" data-symbol="BTCUSDT" data-interval="4h" onclick="setTf('BTCUSDT','4h',this)">4 Saat (4S)</button>
+        <button type="button" class="tf" data-symbol="BTCUSDT" data-interval="1d" onclick="setTf('BTCUSDT','1d',this)">Günlük (1G)</button>
+      </div>
+    </div>
+    <div class="card chart-card">
+      <div class="chart-head">
+        <div><div class="ch-title">ETH / USDT</div><div class="ch-sub">Ethereum</div></div>
+        <div class="chart-quote"><span class="ch-price" id="px-ETHUSDT">—</span><span class="ch-change flat" id="chg-ETHUSDT">—</span></div>
+      </div>
+      <div class="chart-box"><canvas id="chart-ETHUSDT"></canvas></div>
+      <div class="tf-btns">
+        <button type="button" class="tf active" data-symbol="ETHUSDT" data-interval="1h" onclick="setTf('ETHUSDT','1h',this)">1 Saat (1S)</button>
+        <button type="button" class="tf" data-symbol="ETHUSDT" data-interval="4h" onclick="setTf('ETHUSDT','4h',this)">4 Saat (4S)</button>
+        <button type="button" class="tf" data-symbol="ETHUSDT" data-interval="1d" onclick="setTf('ETHUSDT','1d',this)">Günlük (1G)</button>
+      </div>
+    </div>
+    <div class="card chart-card">
+      <div class="chart-head">
+        <div><div class="ch-title">BIST 100 (XU100)</div><div class="ch-sub">Borsa İstanbul Endeksi</div></div>
+        <div class="chart-quote"><span class="ch-price" id="px-XU100">—</span><span class="ch-change flat" id="chg-XU100">—</span></div>
+      </div>
+      <div class="chart-box"><canvas id="chart-XU100"></canvas></div>
+      <div class="tf-btns">
+        <button type="button" class="tf active" data-symbol="XU100" data-interval="1h" onclick="setTf('XU100','1h',this)">1 Saat (1S)</button>
+        <button type="button" class="tf" data-symbol="XU100" data-interval="4h" onclick="setTf('XU100','4h',this)">4 Saat (4S)</button>
+        <button type="button" class="tf" data-symbol="XU100" data-interval="1d" onclick="setTf('XU100','1d',this)">Günlük (1G)</button>
+      </div>
+    </div>
+  </div>
 </div>
 <h2>Açık Pozisyonlar</h2>
 <table class="responsive">
@@ -304,6 +391,7 @@ form.inline{margin:0}
 {% else %}<tr><td class="td-empty" colspan="6" style="color:#8b949e">Bir sonraki taramada en yüksek skorlu pariteler burada listelenecek.</td></tr>{% endfor %}
 </tbody>
 </table>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <script>
 const TP_PENDING = {};
 async function toggleTp(idx, market, symbol, enable) {
@@ -369,13 +457,133 @@ function updateMarkets(markets) {
     }
   });
 }
+function renderStrips(positions) {
+  const groups = {CRYPTO: [], FUTURES: [], BIST: []};
+  (positions || []).forEach(function(p) { if (groups[p.market]) groups[p.market].push(p); });
+  Object.keys(groups).forEach(function(key) {
+    const el = document.getElementById('posstrip-' + key);
+    if (!el) return;
+    if (!groups[key].length) {
+      el.innerHTML = '<span class="pc-empty">Açık Pozisyon: Yok</span>';
+      return;
+    }
+    el.innerHTML = groups[key].map(function(p) {
+      const sym = p.cur_symbol || (p.market === 'BIST' ? '₺' : '$');
+      const pnl = Number(p.gross_pnl || 0);
+      const cls = pnl >= 0 ? 'pos' : 'neg';
+      const sign = pnl >= 0 ? '+' : '-';
+      const dir = p.market === 'FUTURES'
+        ? ((p.direction || 'LONG') + ' ' + (p.leverage || 1) + 'x') : 'ALIM';
+      return '<span class="poschip"><b>' + p.symbol + '</b>' +
+        '<span class="pcdir">' + dir + '</span>' +
+        '<span class="' + cls + '">' + sign + money(Math.abs(pnl)) + ' ' + sym + '</span>' +
+        '<form method="post" action="/close_position" class="pcform">' +
+        '<input type="hidden" name="market" value="' + p.market + '">' +
+        '<input type="hidden" name="symbol" value="' + p.symbol + '">' +
+        '<button type="submit" class="pcclose">Kapat</button></form></span>';
+    }).join('');
+  });
+}
 async function refreshMarkets() {
   try {
     const res = await fetch('/api/positions/pnl');
     if (!res.ok) return;
     const data = await res.json();
     updateMarkets(data.markets || {});
+    renderStrips(data.positions || []);
   } catch (e) {}
+}
+const CHART_SYMBOLS = ['BTCUSDT', 'ETHUSDT', 'XU100'];
+const CHART_INTERVALS = {BTCUSDT: '1h', ETHUSDT: '1h', XU100: '1h'};
+const chartInstances = {};
+
+function chartLabel(t, interval) {
+  const d = new Date(t * 1000);
+  const dd = String(d.getDate()).padStart(2, '0');
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  if (interval === '1d') return dd + '.' + mm;
+  return dd + '.' + mm + ' ' + String(d.getHours()).padStart(2, '0') +
+    ':' + String(d.getMinutes()).padStart(2, '0');
+}
+function chartMoney(v, symbol) {
+  v = Number(v || 0);
+  if (symbol === 'XU100') {
+    return v.toLocaleString('tr-TR', {minimumFractionDigits: 2, maximumFractionDigits: 2}) + ' ₺';
+  }
+  return '$' + v.toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2});
+}
+async function loadChart(symbol, interval) {
+  try {
+    const res = await fetch('/api/market-chart?symbol=' + symbol + '&interval=' + interval);
+    if (!res.ok) return;
+    const d = await res.json();
+    CHART_INTERVALS[symbol] = interval;
+    const priceEl = document.getElementById('px-' + symbol);
+    if (priceEl) priceEl.textContent = chartMoney(d.price, symbol);
+    const chgEl = document.getElementById('chg-' + symbol);
+    const change = Number(d.change_pct || 0);
+    if (chgEl) {
+      chgEl.textContent = (change >= 0 ? '+' : '') + change.toFixed(2) + '%';
+      chgEl.className = 'ch-change ' + (change > 0 ? 'up' : change < 0 ? 'down' : 'flat');
+    }
+    const candles = d.candles || [];
+    const labels = candles.map(function(x) { return chartLabel(x.t, interval); });
+    const values = candles.map(function(x) { return x.c; });
+    if (typeof Chart === 'undefined') return;
+    const canvas = document.getElementById('chart-' + symbol);
+    if (!canvas) return;
+    const up = change >= 0;
+    const color = up ? '#3fb950' : '#f85149';
+    const fill = up ? 'rgba(63,185,80,.12)' : 'rgba(248,81,73,.12)';
+    if (chartInstances[symbol]) {
+      const ch = chartInstances[symbol];
+      ch.data.labels = labels;
+      ch.data.datasets[0].data = values;
+      ch.data.datasets[0].borderColor = color;
+      ch.data.datasets[0].backgroundColor = fill;
+      ch.update('none');
+      return;
+    }
+    chartInstances[symbol] = new Chart(canvas.getContext('2d'), {
+      type: 'line',
+      data: {labels: labels, datasets: [{
+        data: values, borderColor: color, backgroundColor: fill,
+        fill: true, tension: 0.3, pointRadius: 0, borderWidth: 2
+      }]},
+      options: {
+        responsive: true, maintainAspectRatio: false, animation: false,
+        interaction: {mode: 'index', intersect: false},
+        plugins: {
+          legend: {display: false},
+          tooltip: {
+            callbacks: {
+              title: function(items) { return items[0].label; },
+              label: function(ctx) { return chartMoney(ctx.parsed.y, symbol); }
+            }
+          }
+        },
+        scales: {
+          x: {ticks: {color: '#8b949e', maxTicksLimit: 6, font: {size: 10}}, grid: {display: false}},
+          y: {position: 'right', ticks: {color: '#8b949e', maxTicksLimit: 5, font: {size: 10}},
+              grid: {color: 'rgba(48,54,61,.6)'}}
+        }
+      }
+    });
+  } catch (e) {}
+}
+function setTf(symbol, interval, btn) {
+  CHART_INTERVALS[symbol] = interval;
+  if (btn && btn.parentElement) {
+    btn.parentElement.querySelectorAll('.tf').forEach(function(b) {
+      b.classList.toggle('active', b === btn);
+    });
+  }
+  loadChart(symbol, interval);
+}
+async function refreshCharts() {
+  for (const s of CHART_SYMBOLS) {
+    await loadChart(s, CHART_INTERVALS[s] || '1h');
+  }
 }
 async function autoSell(market, symbol, cell) {
   const key = market + '|' + symbol;
@@ -409,6 +617,8 @@ async function autoSell(market, symbol, cell) {
 async function refreshPnl() {
   // Live equity cards (cash + open position value) for every market.
   await refreshMarkets();
+  // Chart price/change refresh (candles are cached server-side 45s).
+  await refreshCharts();
   // Every open position is checked against the full automatic exit rules
   // (tp switch, +4$ TP, +2$ breakeven lock, breakeven stop, -4$ stop loss)
   // even when the manual "Kâr Yakala" switch is off.
@@ -420,6 +630,7 @@ async function refreshPnl() {
     await autoSell(parts[0], parts.slice(1).join('|'), cell);
   }
 }
+refreshCharts();
 setInterval(refreshPnl, 15000);
 </script>
 </body></html>"""
@@ -505,6 +716,138 @@ def _get_live_price(market: str, symbol: str):
     if m == "BIST":
         return _yahoo_price(symbol)
     return None
+
+
+# ---------------------------------------------------------------------------
+# Live market charts (BTC / ETH / BIST 100)
+# ---------------------------------------------------------------------------
+_CHART_CACHE = {}
+_CHART_PRICE_CACHE = {}
+CHART_TTL = 45
+CHART_PRICE_TTL = 15
+
+
+def _cache_get(store, key, ttl):
+    item = store.get(key)
+    if item and (time.time() - item[0]) < ttl:
+        return item[1]
+    return None
+
+
+def _cache_set(store, key, value):
+    store[key] = (time.time(), value)
+    return value
+
+
+def _binance_chart(symbol, interval, limit=60):
+    try:
+        r = requests.get(
+            "https://data-api.binance.vision/api/v3/klines",
+            params={"symbol": symbol, "interval": interval, "limit": limit},
+            timeout=8,
+        )
+        if r.ok:
+            return [{"t": int(k[0] // 1000), "c": float(k[4])} for k in r.json()]
+    except Exception:
+        pass
+    return []
+
+
+def _bybit_chart(symbol, interval, limit=60):
+    try:
+        iv = {"1h": "60", "4h": "240", "1d": "D"}.get(interval, "60")
+        r = requests.get(
+            "https://api.bybit.com/v5/market/kline",
+            params={"category": "spot", "symbol": symbol, "interval": iv, "limit": limit},
+            timeout=8,
+        )
+        if r.ok:
+            rows = (r.json().get("result") or {}).get("list") or []
+            return [{"t": int(int(x[0]) // 1000), "c": float(x[4])}
+                    for x in reversed(rows)]
+    except Exception:
+        pass
+    return []
+
+
+def _yahoo_chart(symbol, interval):
+    """Last 60 closes for XU100. 4h is built by grouping 1h candles in fours."""
+    try:
+        import yfinance as yf
+        if interval == "4h":
+            h = yf.Ticker(symbol).history(period="60d", interval="1h", auto_adjust=False)
+            if h is None or h.empty:
+                return []
+            h = h.reset_index()
+            tcol = "Datetime" if "Datetime" in h.columns else "Date"
+            out = []
+            for i in range(0, len(h) - 3, 4):
+                grp = h.iloc[i:i + 4]
+                ts = grp.iloc[0][tcol]
+                out.append({"t": int(ts.timestamp()), "c": float(grp.iloc[-1]["Close"])})
+            return out[-60:]
+        period = "60d" if interval == "1h" else "1y"
+        yiv = "1h" if interval == "1h" else "1d"
+        h = yf.Ticker(symbol).history(period=period, interval=yiv, auto_adjust=False)
+        if h is None or h.empty:
+            return []
+        return [{"t": int(idx.timestamp()), "c": float(row["Close"])}
+                for idx, row in h.iterrows()]
+    except Exception as e:
+        logger.warning(f"Yahoo chart hatasi ({symbol}, {interval}): {e}")
+    return []
+
+
+def _chart_series(symbol, interval):
+    key = (symbol, interval)
+    cached = _cache_get(_CHART_CACHE, key, CHART_TTL)
+    if cached is not None:
+        return cached
+    if symbol in ("BTCUSDT", "ETHUSDT"):
+        data = _binance_chart(symbol, interval)
+        if not data:
+            data = _bybit_chart(symbol, interval)
+    else:
+        data = _yahoo_chart("XU100.IS", interval)
+    data = data[-60:]
+    _cache_set(_CHART_CACHE, key, data)
+    return data
+
+
+def _chart_price(symbol, candles):
+    cached = _cache_get(_CHART_PRICE_CACHE, symbol, CHART_PRICE_TTL)
+    if cached is not None:
+        return cached
+    price = None
+    if symbol in ("BTCUSDT", "ETHUSDT"):
+        price = _binance_price(f"{symbol[:-4]}/USDT")
+    if price is None and candles:
+        price = float(candles[-1]["c"])
+    return _cache_set(_CHART_PRICE_CACHE, symbol, price)
+
+
+@app.route("/api/market-chart")
+def api_market_chart():
+    symbol = (request.args.get("symbol") or "BTCUSDT").upper()
+    interval = (request.args.get("interval") or "1h").lower()
+    if symbol not in ("BTCUSDT", "ETHUSDT", "XU100"):
+        return jsonify(error="unsupported_symbol"), 400
+    if interval not in ("1h", "4h", "1d"):
+        interval = "1h"
+
+    candles = _chart_series(symbol, interval)
+    price = _chart_price(symbol, candles)
+    change_pct = 0.0
+    if candles and candles[0]["c"]:
+        change_pct = (candles[-1]["c"] - candles[0]["c"]) / candles[0]["c"] * 100
+    return jsonify(
+        symbol=symbol,
+        interval=interval,
+        price=price,
+        change_pct=round(change_pct, 2),
+        currency="₺" if symbol == "XU100" else "$",
+        candles=candles,
+    )
 
 
 def _get_portfolio():
