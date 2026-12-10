@@ -143,36 +143,44 @@ th{background:#1f242c;color:#8b949e;white-space:nowrap}
 .pg.active{background:#1f6feb;border-color:#1f6feb;color:#fff;font-weight:700}
 .pg.disabled{opacity:.45;cursor:default;pointer-events:none}
 .pg.dots{border:0;background:transparent;color:#8b949e;min-width:20px}
-.layout{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.02fr);gap:18px;align-items:start;margin-bottom:24px}
-.col{display:flex;flex-direction:column;gap:16px;min-width:0}
-.pos-strip{margin-top:12px;padding-top:10px;border-top:1px dashed #30363d;display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:12px}
-.poschip{display:inline-flex;align-items:center;gap:6px;background:#0d1117;border:1px solid #30363d;border-radius:8px;padding:4px 7px;font-size:12px;white-space:nowrap}
-.poschip .pcdir{color:#8b949e;font-size:11px}
-.pcclose{background:#da3633;color:#fff;border:0;border-radius:5px;padding:3px 7px;font-size:11px;font-weight:700;cursor:pointer}
+.layout{display:grid;grid-template-columns:1fr 1fr;gap:12px;align-items:stretch;margin-bottom:24px}
+.col{display:contents}
+.layout .card{height:100%;min-height:205px;max-height:225px;padding:12px 16px;display:flex;flex-direction:column;overflow:hidden}
+.card-top{display:flex;justify-content:space-between;align-items:baseline;gap:8px}
+.kasa-card h3{font-size:11px;margin:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.base-inline{font-size:11px;color:#8b949e;white-space:nowrap}
+.val-compact{font-size:22px;line-height:1.15;padding:2px 0;margin:2px 0 0;background:none}
+.sum-line,.meta-line{margin-top:3px;font-size:11.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pos-strip{margin-top:auto;padding-top:8px;border-top:1px dashed #30363d;display:flex;flex-wrap:wrap;gap:5px;align-items:center;font-size:11px}
+.poschip{display:inline-flex;align-items:center;gap:5px;background:#0d1117;border:1px solid #30363d;border-radius:7px;padding:3px 6px;font-size:11px;white-space:nowrap}
+.poschip .pcdir{color:#8b949e;font-size:10px}
+.pcclose{background:#da3633;color:#fff;border:0;border-radius:5px;padding:2px 6px;font-size:10px;font-weight:700;cursor:pointer}
 .pcclose:hover{background:#f85149}
 .pcform{margin:0;display:inline}
 .pc-empty{color:#8b949e}
-.chart-card{padding:16px}
-.chart-head{display:flex;justify-content:space-between;align-items:flex-start;gap:10px;margin-bottom:8px}
-.ch-title{font-weight:800;font-size:15px;color:#fff}
-.ch-sub{font-size:11px;color:#8b949e;margin-top:2px}
-.chart-quote{text-align:right}
-.ch-price{display:block;font-size:18px;font-weight:800;color:#fff}
-.ch-change{display:inline-block;margin-top:3px;font-size:12px;font-weight:700;border-radius:999px;padding:2px 9px}
+.chart-card{justify-content:space-between}
+.chart-head{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:2px}
+.ch-left{display:flex;align-items:baseline;gap:7px;min-width:0}
+.ch-title{font-weight:800;font-size:14px;color:#fff;white-space:nowrap}
+.ch-sub{font-size:10px;color:#8b949e;white-space:nowrap}
+.chart-quote{display:flex;align-items:center;gap:6px;white-space:nowrap}
+.ch-price{font-size:15px;font-weight:800;color:#fff}
+.ch-change{display:inline-block;font-size:11px;font-weight:700;border-radius:999px;padding:1px 8px}
 .ch-change.up{background:rgba(63,185,80,.15);color:#3fb950;border:1px solid rgba(63,185,80,.45)}
 .ch-change.down{background:rgba(248,81,73,.15);color:#f85149;border:1px solid rgba(248,81,73,.45)}
 .ch-change.flat{background:rgba(139,148,158,.12);color:#8b949e;border:1px solid #30363d}
-.chart-box{height:190px;position:relative}
+.chart-box{height:115px;position:relative}
 .chart-box canvas{width:100%!important;height:100%!important}
-.tf-btns{display:flex;gap:6px;margin-top:10px;flex-wrap:wrap}
-.tf{background:#0d1117;border:1px solid #30363d;color:#8b949e;border-radius:7px;padding:6px 12px;font-size:12px;font-weight:600;cursor:pointer}
+.tf-btns{display:flex;gap:5px;margin-top:6px;flex-wrap:wrap}
+.tf{background:#0d1117;border:1px solid #30363d;color:#8b949e;border-radius:6px;padding:3px 10px;font-size:11px;font-weight:600;cursor:pointer}
 .tf:hover{color:#e6edf3;border-color:#58a6ff}
 .tf.active{background:#1f6feb;border-color:#1f6feb;color:#fff}
 .lbl-short{display:none}
 form.inline{margin:0}
 @media (max-width:980px){
   .layout{grid-template-columns:1fr}
-  .chart-box{height:180px}
+  .layout .card{height:auto;min-height:0;max-height:none}
+  .chart-box{height:160px}
 }
 @media (max-width:768px){
   body{padding:12px}
@@ -201,23 +209,21 @@ form.inline{margin:0}
 <div class="sub">BIST Limit: Maks 3 işlem (100.000 TL) | Spot Limit: Maks 4 işlem (1.500 $) | Futures: Maks 2 işlem (500 $, max 3x) | Otomatik Yenileme: 30 sn | Canlı fiyat: 15 sn</div>
 <div class="layout">
   <div class="col">
-{% macro eqcard(title, key) %}
+{% macro eqcard(title, key, order) %}
 {% set s = stats[key] %}
 {% set osign = '+' if s.unrealized_pnl >= 0 else '-' %}
 {% set tsign = '+' if s.total_pnl >= 0 else '-' %}
 {% set psign = '+' if s.total_pnl_pct >= 0 else '-' %}
-  <div class="card">
-    <h3>{{ title }} · Canlı Özkaynak</h3>
-    <div class="val" id="eq-{{ key }}" data-value="{{ s.live_equity }}">{{ s.live_equity|fmt_money }} {{ s.cur_symbol }}</div>
-    <div class="eq-base">Başlangıç: {{ s.initial_balance|fmt_money }} {{ s.cur_symbol }}</div>
-    {% if s.open_count > 0 %}
-    <div class="substat {{ 'pos' if s.unrealized_pnl >= 0 else 'neg' }}" id="open-{{ key }}">Açık Pozisyon K/Z: {{ osign }}{{ s.unrealized_pnl|abs|fmt_money }} {{ s.cur_symbol }}</div>
-    {% else %}
-    <div class="substat" id="open-{{ key }}">Açık işlem yok</div>
-    {% endif %}
-    <div class="substat {{ 'pos' if s.total_pnl >= 0 else 'neg' }}" id="total-{{ key }}">Başlangıca Göre: {{ tsign }}{{ s.total_pnl|abs|fmt_money }} {{ s.cur_symbol }} ({{ psign }}%{{ "%.2f"|format(s.total_pnl_pct|abs) }}) · Boş Nakit: {{ s.cash|fmt_money }} {{ s.cur_symbol }}</div>
-    <div class="eq-base" id="started-{{ key }}">Başlangıç: {{ s.started_at_fmt }}</div>
-    <div class="substat" id="daily-{{ key }}">Süre &amp; Günlük Ort.: {{ "%.0f"|format(s.elapsed_hours) }} saat (Günlük Ort: {{ psign }}{{ s.daily_avg|abs|fmt_money }} {{ s.cur_symbol }} / {{ psign }}%{{ "%.2f"|format(s.daily_avg_pct|abs) }})</div>
+{% set dsign = '+' if s.daily_avg >= 0 else '-' %}
+{% set dpsign = '+' if s.daily_avg_pct >= 0 else '-' %}
+  <div class="card kasa-card" style="order:{{ order }}">
+    <div class="card-top">
+      <h3>{{ title }} · Canlı Özkaynak</h3>
+      <span class="base-inline">Başlangıç: {{ s.initial_balance|fmt_money }} {{ s.cur_symbol }}</span>
+    </div>
+    <div class="val val-compact" id="eq-{{ key }}" data-value="{{ s.live_equity }}">{{ s.live_equity|fmt_money }} {{ s.cur_symbol }}</div>
+    <div class="substat sum-line {{ 'pos' if s.total_pnl >= 0 else 'neg' }}" id="sum-{{ key }}">Açık K/Z: {% if s.open_count > 0 %}{{ osign }}{{ s.unrealized_pnl|abs|fmt_money }} {{ s.cur_symbol }}{% else %}Yok{% endif %} · Başlangıca Göre: {{ tsign }}{{ s.total_pnl|abs|fmt_money }} {{ s.cur_symbol }} ({{ psign }}%{{ "%.2f"|format(s.total_pnl_pct|abs) }}) · Boş Nakit: {{ s.cash|fmt_money }} {{ s.cur_symbol }}</div>
+    <div class="substat meta-line" id="meta-{{ key }}">Başlangıç: {{ s.started_at_fmt }} · Süre &amp; Günlük Ort.: {{ "%.0f"|format(s.elapsed_hours) }} saat ({{ dsign }}{{ s.daily_avg|abs|fmt_money }} {{ s.cur_symbol }} / {{ dpsign }}%{{ "%.2f"|format(s.daily_avg_pct|abs) }})</div>
     <div class="pos-strip" id="posstrip-{{ key }}">
     {% set mine = positions | selectattr('market', 'equalto', key) | list %}
     {% if mine %}
@@ -239,15 +245,15 @@ form.inline{margin:0}
     </div>
   </div>
 {% endmacro %}
-    {{ eqcard('SPOT KASA ($)', 'CRYPTO') }}
-    {{ eqcard('FUTURES KASA ($)', 'FUTURES') }}
-    {{ eqcard('BIST KASA (₺)', 'BIST') }}
+    {{ eqcard('SPOT KASA ($)', 'CRYPTO', 1) }}
+    {{ eqcard('FUTURES KASA ($)', 'FUTURES', 3) }}
+    {{ eqcard('BIST KASA (₺)', 'BIST', 5) }}
   </div>
 
   <div class="col">
-    <div class="card chart-card">
+    <div class="card chart-card" style="order:2">
       <div class="chart-head">
-        <div><div class="ch-title">BTC / USDT</div><div class="ch-sub">Kripto Lideri</div></div>
+        <div class="ch-left"><span class="ch-title">BTC / USDT</span><span class="ch-sub">Kripto Lideri</span></div>
         <div class="chart-quote"><span class="ch-price" id="px-BTCUSDT">—</span><span class="ch-change flat" id="chg-BTCUSDT">—</span></div>
       </div>
       <div class="chart-box"><canvas id="chart-BTCUSDT"></canvas></div>
@@ -257,9 +263,9 @@ form.inline{margin:0}
         <button type="button" class="tf" data-symbol="BTCUSDT" data-interval="1d" onclick="setTf('BTCUSDT','1d',this)">Günlük (1G)</button>
       </div>
     </div>
-    <div class="card chart-card">
+    <div class="card chart-card" style="order:4">
       <div class="chart-head">
-        <div><div class="ch-title">ETH / USDT</div><div class="ch-sub">Ethereum</div></div>
+        <div class="ch-left"><span class="ch-title">ETH / USDT</span><span class="ch-sub">Ethereum</span></div>
         <div class="chart-quote"><span class="ch-price" id="px-ETHUSDT">—</span><span class="ch-change flat" id="chg-ETHUSDT">—</span></div>
       </div>
       <div class="chart-box"><canvas id="chart-ETHUSDT"></canvas></div>
@@ -269,9 +275,9 @@ form.inline{margin:0}
         <button type="button" class="tf" data-symbol="ETHUSDT" data-interval="1d" onclick="setTf('ETHUSDT','1d',this)">Günlük (1G)</button>
       </div>
     </div>
-    <div class="card chart-card">
+    <div class="card chart-card" style="order:6">
       <div class="chart-head">
-        <div><div class="ch-title">BIST 100 (XU100)</div><div class="ch-sub">Borsa İstanbul Endeksi</div></div>
+        <div class="ch-left"><span class="ch-title">BIST 100 (XU100)</span><span class="ch-sub">Borsa İstanbul Endeksi</span></div>
         <div class="chart-quote"><span class="ch-price" id="px-XU100">—</span><span class="ch-change flat" id="chg-XU100">—</span></div>
       </div>
       <div class="chart-box"><canvas id="chart-XU100"></canvas></div>
@@ -428,31 +434,22 @@ function updateMarkets(markets) {
       if (prev !== null && Number(s.live_equity) !== prev) flashEl(eq, Number(s.live_equity) > prev);
       eq.dataset.value = s.live_equity;
     }
-    const op = document.getElementById('open-' + key);
-    if (op) {
-      if (s.open_count > 0) {
-        op.textContent = 'Açık Pozisyon K/Z: ' + signed(s.unrealized_pnl) +
-          money(Math.abs(s.unrealized_pnl)) + ' ' + sym;
-        op.className = 'substat ' + (s.unrealized_pnl >= 0 ? 'pos' : 'neg');
-      } else {
-        op.textContent = 'Açık işlem yok';
-        op.className = 'substat';
-      }
-    }
-    const tp = document.getElementById('total-' + key);
-    if (tp) {
-      tp.textContent = 'Başlangıca Göre: ' + signed(s.total_pnl) +
-        money(Math.abs(s.total_pnl)) + ' ' + sym +
+    const sum = document.getElementById('sum-' + key);
+    if (sum) {
+      const openTxt = s.open_count > 0
+        ? 'Açık K/Z: ' + signed(s.unrealized_pnl) + money(Math.abs(s.unrealized_pnl)) + ' ' + sym
+        : 'Açık K/Z: Yok';
+      sum.textContent = openTxt +
+        ' · Başlangıca Göre: ' + signed(s.total_pnl) + money(Math.abs(s.total_pnl)) + ' ' + sym +
         ' (' + signed(s.total_pnl_pct) + '%' + Math.abs(s.total_pnl_pct).toFixed(2) + ')' +
         ' · Boş Nakit: ' + money(s.cash) + ' ' + sym;
-      tp.className = 'substat ' + (s.total_pnl >= 0 ? 'pos' : 'neg');
+      sum.className = 'substat sum-line ' + (s.total_pnl >= 0 ? 'pos' : 'neg');
     }
-    const st = document.getElementById('started-' + key);
-    if (st && s.started_at_fmt) st.textContent = 'Başlangıç: ' + s.started_at_fmt;
-    const dl = document.getElementById('daily-' + key);
-    if (dl && typeof s.elapsed_hours === 'number') {
-      dl.textContent = 'Süre & Günlük Ort.: ' + Math.round(s.elapsed_hours) + ' saat' +
-        ' (Günlük Ort: ' + signed(s.daily_avg) + money(Math.abs(s.daily_avg)) + ' ' + sym +
+    const meta = document.getElementById('meta-' + key);
+    if (meta) {
+      meta.textContent = 'Başlangıç: ' + (s.started_at_fmt || '-') +
+        ' · Süre & Günlük Ort.: ' + Math.round(s.elapsed_hours || 0) + ' saat (' +
+        signed(s.daily_avg) + money(Math.abs(s.daily_avg)) + ' ' + sym +
         ' / ' + signed(s.daily_avg_pct) + '%' + Math.abs(s.daily_avg_pct).toFixed(2) + ')';
     }
   });
