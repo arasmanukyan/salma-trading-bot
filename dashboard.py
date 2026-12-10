@@ -335,7 +335,7 @@ form.inline{margin:0}
   <a class="tab {{ 'active' if side_filter == 'SELL' else '' }}" href="{{ url_for('index', side='SELL', page=1) }}">Satım<span class="tab-count"> ({{ trade_counts['SELL'] }})</span></a>
 </div>
 <table class="responsive" id="tradeTable">
-<thead><tr><th>Piyasa</th><th>Sembol</th><th>İşlem</th><th>Fiyat</th><th>Kâr/Zarar</th><th>Çıkış Sebebi</th><th>Zaman</th></tr></thead>
+<thead><tr><th>Piyasa</th><th>Sembol</th><th>İşlem</th><th>Fiyat</th><th>Komisyon</th><th>Kâr/Zarar</th><th>Çıkış Sebebi</th><th>Zaman</th></tr></thead>
 <tbody>
 {% for t in trades %}
 {% set tside = 'SELL' if t.side and t.side.upper().startswith('SELL') else 'BUY' %}
@@ -358,7 +358,8 @@ form.inline{margin:0}
     {% endif %}
   </td>
   <td data-label="Fiyat">{{ t.price|fmt_price }}</td>
-  <td data-label="Kâr/Zarar" class="{{ 'pos' if (t.pnl or 0) >= 0 else 'neg' }}">{{ "%.2f"|format(t.pnl or 0) }}</td>
+  <td data-label="Komisyon" class="neg">-{{ "%.2f"|format(t.fee_display or 0) }} {{ t.fee_cur }}</td>
+  <td data-label="Kâr/Zarar" class="{{ 'pos' if (t.pnl or 0) >= 0 else 'neg' }}" title="Kâr/Zarar net tutardır; komisyonlar nakit sonucuna yansıtılmıştır">{{ "%.2f"|format(t.pnl or 0) }}</td>
   <td data-label="Çıkış Sebebi">
     {% if t.exit_reason %}
       {{ t.exit_reason.split(' | ')[0] }}
@@ -367,7 +368,7 @@ form.inline{margin:0}
   </td>
   <td data-label="Zaman">{{ t.timestamp|fmt_dt }}</td>
 </tr>
-{% else %}<tr><td class="td-empty" colspan="7" style="color:#8b949e">Henüz tamamlanan işlem kaydı yok.</td></tr>{% endfor %}
+{% else %}<tr><td class="td-empty" colspan="8" style="color:#8b949e">Henüz tamamlanan işlem kaydı yok.</td></tr>{% endfor %}
 </tbody>
 </table>
 {% if total_pages > 1 %}
@@ -1010,6 +1011,7 @@ def _ensure_schema(con):
         "ALTER TABLE positions ADD COLUMN margin_usd REAL DEFAULT 0",
         "ALTER TABLE positions ADD COLUMN liquidation_price REAL DEFAULT 0",
         "ALTER TABLE trades ADD COLUMN exit_reason TEXT DEFAULT ''",
+        "ALTER TABLE trades ADD COLUMN fee REAL DEFAULT 0",
         "ALTER TABLE trades ADD COLUMN direction TEXT DEFAULT 'LONG'",
         "ALTER TABLE trades ADD COLUMN leverage INTEGER DEFAULT 1",
         "ALTER TABLE trades ADD COLUMN margin_usd REAL DEFAULT 0",
@@ -1050,6 +1052,30 @@ def _trade_gap_pct(t):
         if market == "CRYPTO" and loss >= 2.4:
             return loss
     return None
+
+
+def _trade_fee(t, cfg=None):
+    """One-way commission for a trade row (fee -> commission -> recomputed)."""
+    try:
+        fee = float(t.get("fee") or 0)
+    except (TypeError, ValueError):
+        fee = 0.0
+    if fee > 0:
+        return fee
+    try:
+        fee = float(t.get("commission") or 0)
+    except (TypeError, ValueError):
+        fee = 0.0
+    if fee > 0:
+        return fee
+    market = str(t.get("market") or "").upper()
+    mcfg = (cfg or {}).get("markets", {}).get(market, {})
+    rate = float(mcfg.get("commission_rate", 0.0))
+    min_fee = float(mcfg.get("min_commission", 0.0))
+    notional = float(t.get("quantity") or 0) * float(t.get("price") or 0)
+    if notional <= 0:
+        return 0.0
+    return max(notional * rate, min_fee)
 
 
 def _market_stats(positions, cash_by_market, initial_by_market, cfg=None, started_by_market=None):
@@ -1164,6 +1190,8 @@ def index():
     trades = [dict(r) for r in trade_rows]
     for t in trades:
         t["gap_pct"] = _trade_gap_pct(t)
+        t["fee_display"] = _trade_fee(t, cfg)
+        t["fee_cur"] = "₺" if str(t.get("market") or "").upper() == "BIST" else "$"
 
     trade_counts = {
         "ALL": cur.execute(

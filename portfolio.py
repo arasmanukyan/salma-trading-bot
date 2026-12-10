@@ -154,6 +154,7 @@ class PortfolioManager:
                     pnl REAL DEFAULT 0,
                     pnl_pct REAL DEFAULT 0,
                     exit_reason TEXT DEFAULT '',
+                    fee REAL DEFAULT 0,
                     direction TEXT DEFAULT 'LONG',
                     leverage INTEGER DEFAULT 1,
                     margin_usd REAL DEFAULT 0,
@@ -216,6 +217,7 @@ class PortfolioManager:
             tcols = [row[1] for row in cursor.fetchall()]
             for col, ddl in [
                 ('exit_reason', 'ALTER TABLE trades ADD COLUMN exit_reason TEXT'),
+                ('fee', 'ALTER TABLE trades ADD COLUMN fee REAL DEFAULT 0'),
                 ('direction', "ALTER TABLE trades ADD COLUMN direction TEXT DEFAULT 'LONG'"),
                 ('leverage', 'ALTER TABLE trades ADD COLUMN leverage INTEGER DEFAULT 1'),
                 ('margin_usd', 'ALTER TABLE trades ADD COLUMN margin_usd REAL DEFAULT 0'),
@@ -662,12 +664,13 @@ class PortfolioManager:
             cursor.execute('''
                 INSERT INTO trades (timestamp, market, symbol, side, quantity, price,
                                   commission, net_amount, balance_after, pnl, pnl_pct,
-                                  exit_reason, direction, leverage, margin_usd, liquidation_price)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                  exit_reason, fee, direction, leverage, margin_usd, liquidation_price)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ''', (trade.timestamp, trade.market, trade.symbol, trade.side,
                   trade.quantity, trade.price, trade.commission, trade.net_amount,
                   trade.balance_after, trade.pnl, trade.pnl_pct, trade.exit_reason,
-                  trade.direction, trade.leverage, trade.margin_usd, trade.liquidation_price))
+                  trade.commission, trade.direction, trade.leverage, trade.margin_usd,
+                  trade.liquidation_price))
             conn.commit()
             return cursor.lastrowid
 
