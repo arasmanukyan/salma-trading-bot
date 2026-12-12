@@ -51,7 +51,7 @@ bist_pos = pm.get_open_positions("BIST")
 cry_pos = pm.get_open_positions("CRYPTO")
 fut_pos = pm.get_open_positions("FUTURES")
 satirlar.append(f"\n💼 <b>Açık Pozisyonlar:</b> BIST {len(bist_pos)}/3 | "
-                f"Kripto {len(cry_pos)}/4 | Futures {len(fut_pos)}/2")
+                f"Kripto {len(cry_pos)}/5 | Futures {len(fut_pos)}/2")
 
 for p in (bist_pos + cry_pos + fut_pos):
     if p.market == "FUTURES":

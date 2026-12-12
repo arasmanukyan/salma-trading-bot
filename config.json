@@ -58,9 +58,9 @@
         "LINK/USDT"
       ],
       "scan_all": true,
-      "max_positions": 4,
-      "fixed_position_slices": 4,
-      "fixed_position_usd": 375.0,
+      "max_positions": 5,
+      "fixed_position_slices": 5,
+      "position_slice_divisor": 5,
       "min_position_usd": 50.0,
       "max_position_pct": 0.25,
       "trading_hours": {
@@ -151,8 +151,8 @@
       },
       "CRYPTO": {
         "max_position_pct": 0.25,
-        "max_positions": 4,
-        "fixed_position_slices": 4
+        "max_positions": 5,
+        "fixed_position_slices": 5
       },
       "FUTURES": {
         "max_positions": 2
@@ -161,16 +161,16 @@
       "max_positions": 10
     },
     "risk_rules": {
-      "tp_usd": 4.0,
-      "be_usd": 2.5,
+      "tp_usd": 0,
+      "be_usd": 0,
       "max_loss_usd": 8.8,
       "bist_tp_pct": 0.02,
       "bist_be_pct": 0.01,
       "bist_stop_pct": 0.05,
-      "crypto_tp_pct": 0.012,
-      "crypto_be_pct": 0.0075,
-      "crypto_stop_pct": 0.022,
-      "crypto_gap_pct": 0.024,
+      "crypto_tp_pct": 0.022,
+      "crypto_be_pct": 0.012,
+      "crypto_stop_pct": 0.013,
+      "crypto_gap_pct": 0.015,
       "futures_tp_pct": 0.012,
       "futures_be_pct": 0.007,
       "futures_stop_pct": 0.015,
@@ -178,6 +178,7 @@
       "bist_gap_pct": 0.055,
       "futures_signal_exit": true,
       "breakeven_mult": 1.0025,
+      "crypto_breakeven_mult": 1.003,
       "entry_max_above_salma": 0.018,
       "entry_min_rsi": 45,
       "entry_max_rsi": 62

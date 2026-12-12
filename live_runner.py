@@ -82,10 +82,10 @@ class LiveEngine:
         self.bist_tp_pct = float(rr.get("bist_tp_pct", 0.02))
         self.bist_be_pct = float(rr.get("bist_be_pct", 0.01))
         self.bist_stop_pct = float(rr.get("bist_stop_pct", 0.05))
-        self.crypto_tp_pct = float(rr.get("crypto_tp_pct", 0.012))
-        self.crypto_be_pct = float(rr.get("crypto_be_pct", 0.0075))
-        self.crypto_stop_pct = float(rr.get("crypto_stop_pct", 0.022))
-        self.breakeven_mult = float(rr.get("breakeven_mult", 1.0025))
+        self.crypto_tp_pct = float(rr.get("crypto_tp_pct", 0.022))
+        self.crypto_be_pct = float(rr.get("crypto_be_pct", 0.012))
+        self.crypto_stop_pct = float(rr.get("crypto_stop_pct", 0.013))
+        self.breakeven_mult = float(rr.get("crypto_breakeven_mult", 1.003))
         self.entry_max_above_salma = float(rr.get("entry_max_above_salma", 0.018))
         self.entry_min_rsi = float(rr.get("entry_min_rsi", 45))
         self.entry_max_rsi = float(rr.get("entry_max_rsi", 62))
@@ -544,8 +544,8 @@ class LiveEngine:
         pm = self.bot.portfolio
         scanned = set()
         try:
-            cry_syms = self.bot.data_feed.fetch_binance_usdt_symbols(min_vol_usdt=0, top_n=100)
-            log.info(f"Binance Spot taranacak parite sayısı (top 100 by volume): {len(cry_syms)}")
+            cry_syms = self.bot.data_feed.fetch_binance_usdt_symbols(min_vol_usdt=0, top_n=45)
+            log.info(f"Binance Spot taranacak parite sayisi (top 45 by volume): {len(cry_syms)}")
             batch = self.bot.data_feed.fetch_crypto_batch(cry_syms, limit=250)
             for sym in cry_syms:
                 scanned.add(sym)

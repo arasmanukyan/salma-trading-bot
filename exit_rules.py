@@ -5,10 +5,13 @@ dashboard's 15-second live loop so the two can never drift apart.
 
 Spot/BIST order:
   1. manual "Kâr Yakala" switch (net USD target)
-  2. take profit   (crypto: net >= +4$ OR price >= entry*1.012; BIST: +2.0%)
-  3. breakeven lock (crypto: net >= +2.5$ OR price >= entry*1.0075; BIST: +1.0%)
-  4. breakeven stop (price <= entry*1.0025 once locked)
-  5. stop loss      (crypto: price <= entry*0.978; BIST: -5.0%)
+  2. take profit   (crypto: price >= entry*1.022; BIST: +2.0%)
+  3. breakeven lock (crypto: price >= entry*1.012; BIST: +1.0%)
+  4. breakeven stop (crypto: entry*1.003; BIST: entry*1.0025 once locked)
+  5. stop loss      (crypto: price <= entry*0.987; BIST: -5.0%)
+
+Crypto uses a 1:1.7 reward/risk profile (-1.30% stop, +2.20% target);
+``tp_usd``/``be_usd`` may be set to 0 to disable the fixed-dollar shortcuts.
 
 Futures (direction-aware, stop measured on price move and locked on the
 profitable side of entry):
@@ -97,14 +100,17 @@ def evaluate_position_exit(market, entry_price, quantity, current_price, exit_fe
         be_usd = None
         be_move = 0.0025
     else:
-        tp_pct = float(rr.get("crypto_tp_pct", 0.012))
-        be_pct = float(rr.get("crypto_be_pct", 0.0075))
-        stop_pct = float(rr.get("crypto_stop_pct", 0.022))
-        tp_usd = float(rr.get("tp_usd", 4.0))
-        be_usd = float(rr.get("be_usd", 2.5))
+        tp_pct = float(rr.get("crypto_tp_pct", 0.022))
+        be_pct = float(rr.get("crypto_be_pct", 0.012))
+        stop_pct = float(rr.get("crypto_stop_pct", 0.013))
+        # 0 (or missing) disables the fixed-USD shortcut so the price rules rule.
+        tp_usd = float(rr.get("tp_usd", 0) or 0) or None
+        be_usd = float(rr.get("be_usd", 0) or 0) or None
         be_move = 0.0025
 
     mult = float(rr.get("breakeven_mult", 1.0025))
+    if not is_futures and not is_bist:
+        mult = float(rr.get("crypto_breakeven_mult", mult))
     target_usd = float(tp_target_usd or 2.0)
 
     def result(sell=False, reason="", lock=False, new_stop=None):

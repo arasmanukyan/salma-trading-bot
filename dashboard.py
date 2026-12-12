@@ -618,7 +618,7 @@ async function refreshPnl() {
   // Chart price/change refresh (candles are cached server-side 45s).
   await refreshCharts();
   // Every open position is checked against the full automatic exit rules
-  // (tp switch, +4$ TP, +2$ breakeven lock, breakeven stop, -4$ stop loss)
+  // (tp switch, +2.2% TP, +1.2% breakeven lock, breakeven stop, -1.3% stop loss)
   // even when the manual "Kâr Yakala" switch is off.
   const cells = document.querySelectorAll('[data-pnl-key]');
   for (const cell of cells) {
