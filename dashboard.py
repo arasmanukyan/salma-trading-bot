@@ -805,11 +805,34 @@ def _yahoo_price(symbol: str):
     return None
 
 
+def _extra_spot_price(symbol: str):
+    pair_usdt = symbol.replace("/", "").upper()
+    pair_under = symbol.replace("/", "_").upper()
+    for url in (
+        f"https://api.mexc.com/api/v3/ticker/price?symbol={pair_usdt}",
+        f"https://api.bybit.com/v5/market/tickers?category=spot&symbol={pair_usdt}",
+        f"https://api.gateio.ws/api/v4/spot/tickers?currency_pair={pair_under}",
+    ):
+        try:
+            r = requests.get(url, timeout=4)
+            if not r.ok:
+                continue
+            d = r.json()
+            if isinstance(d, dict) and "price" in d:
+                return float(d["price"])
+            if isinstance(d, dict) and d.get("result", {}).get("list"):
+                return float(d["result"]["list"][0]["lastPrice"])
+            if isinstance(d, list) and d and "last" in d[0]:
+                return float(d[0]["last"])
+        except Exception:
+            pass
+    return None
+
 def _get_live_price(market: str, symbol: str):
-    """Latest price via light REST: Binance/KuCoin for crypto, fapi for futures."""
+    """Latest price via light REST: Binance/KuCoin/MEXC/Bybit/Gate for crypto, fapi for futures."""
     m = (market or "").upper()
     if m == "CRYPTO":
-        return _binance_price(symbol) or _kucoin_price(symbol)
+        return _binance_price(symbol) or _kucoin_price(symbol) or _extra_spot_price(symbol)
     if m == "FUTURES":
         return _futures_price(symbol)
     if m == "BIST":
@@ -1447,7 +1470,7 @@ def api_positions_pnl():
             else:
                 gross = (price - entry) * qty
                 open_value, live_value = entry * qty, price * qty
-                pnl_pct = (gross / entry * 100) if entry > 0 else 0.0
+                pnl_pct = (gross / open_value * 100) if open_value > 0 else 0.0
             fee = pm.calculate_commission(market, price * qty)
             net = gross - fee
             open_sum += live_value
