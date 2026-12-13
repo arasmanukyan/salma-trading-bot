@@ -368,20 +368,6 @@ class LiveEngine:
                 return True, f"KÂR YAKALA (net {net:+.2f}$ >= {target_usd:.2f}$)"
             return True, reason
 
-        # Signal exit, only while the position is not yet protected by breakeven.
-        if not int(getattr(pos, "breakeven_locked", 0) or 0):
-            salma = float(latest.get("salma", 0) or 0)
-            cond = int(latest.get("trf_signal", 0) or 0)
-            if market.upper() == "FUTURES":
-                pos_side = str(getattr(pos, "side", "LONG") or "LONG").upper()
-                if (pos_side == "LONG" and cond == -1) or (pos_side == "SHORT" and cond == 1):
-                    return True, "SIGNAL_EXIT (TRF ters yon)"
-            else:
-                if cond == -1:
-                    return True, "SIGNAL_EXIT (TRF Short)"
-                if salma > 0 and current_price < salma * 0.992:
-                    return True, "SIGNAL_EXIT (close < SALMA)"
-
         return False, ""
 
     def _exit_with_gap_check(self, market: str, pos, price: float, exit_reason: str):
