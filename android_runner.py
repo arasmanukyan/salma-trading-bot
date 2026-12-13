@@ -693,6 +693,12 @@ class AndroidRunner:
                 elif text.startswith("/durum") or text.startswith("/status"):
                     self._send_hourly_report(0.0)
                 elif text.startswith("/guncelle") or text.startswith("/update") or text.startswith("/restart"):
+                    if getattr(self, "_tg_offset", None) is not None:
+                        try:
+                            _req.get(f"https://api.telegram.org/bot{token}/getUpdates",
+                                     params={"offset": self._tg_offset, "timeout": 0}, timeout=4)
+                        except Exception:
+                            pass
                     self._self_update_and_restart("telegram")
             return triggered
         except Exception as exc:
