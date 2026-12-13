@@ -611,6 +611,7 @@ class AndroidRunner:
             pass
         try:
             res = subprocess.run(["git", "pull", "--rebase", "origin", "main"], cwd=BASE_DIR, capture_output=True, text=True, timeout=30)
+            import github_sync as _gs; _gs.pull_db("trading_bot.db")
             log.info(f"git pull cikti: {res.stdout.strip()} {res.stderr.strip()}")
         except Exception as exc:
             log.warning(f"git pull hatasi: {exc}")
