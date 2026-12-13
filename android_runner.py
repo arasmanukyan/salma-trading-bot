@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+﻿#!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """Android 9 / Termux 7-24 calistirici (SALMA + Twin Range Filter).
 
@@ -483,6 +483,29 @@ class AndroidRunner:
             nxt = nxt + timedelta(hours=1)
         return nxt.strftime("%H:%M")
 
+    def _send_hourly_report(self, elapsed_sec):
+        try:
+            pm = self.engine.bot.portfolio
+            bist_bal = pm.get_balance("BIST")
+            cry_bal = pm.get_balance("CRYPTO")
+            fut_bal = pm.get_balance("FUTURES") if "FUTURES" in getattr(pm, "balances", {}) else 0.0
+            bist_pos = pm.get_open_positions("BIST")
+            cry_pos = pm.get_open_positions("CRYPTO")
+            fut_pos = pm.get_open_positions("FUTURES")
+            now_str = datetime.now(TG).strftime("%H:%M")
+
+            lines = [
+                f"📊 <b>Saatlik Durum Raporu ({now_str})</b>",
+                f"BIST Kasa: <b>{bist_bal:,.2f} </b> ({len(bist_pos)}/3 açık)",
+                f"Spot Kasa: <b>{cry_bal:,.2f} $</b> ({len(cry_pos)}/4 açık)",
+                f"Futures Kasa: <b>{fut_bal:,.2f} $</b> ({len(fut_pos)}/2 açık)",
+                f"Tarama Süresi: {elapsed_sec:.1f} sn | Kontrol: her {CHECK_INTERVAL} sn",
+                "Panel: https://salma-trading-bot.onrender.com/"
+            ]
+            self.engine.send_tg("\n".join(lines))
+        except Exception as exc:
+            log.warning(f"Saatlik rapor gonderim hatasi: {exc}")
+
     def run_scan(self):
         self.last_scan_hour = datetime.now(TG).hour
         self.stats["scans"] += 1
@@ -490,7 +513,9 @@ class AndroidRunner:
         started = time.time()
         try:
             self.engine.scan_once()
-            log.info(f"Tarama bitti ({time.time() - started:.1f}s).")
+            elapsed = time.time() - started
+            log.info(f"Tarama bitti ({elapsed:.1f}s).")
+            self._send_hourly_report(elapsed)
         except Exception as exc:
             log.exception(f"Tarama hatasi: {exc}")
 
