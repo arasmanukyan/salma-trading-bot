@@ -314,7 +314,7 @@ form.inline{margin:0}
         {{ 'Kâr Yakala: AÇIK' if p.tp_enabled else 'Kâr Yakala' }}
       </button>
     </div>
-    <div class="tp-hint">Net kâr hedefi ($) — 15 sn kontrol</div>
+    <div class="tp-hint">Net kâr hedefi ($) — 3 sn kontrol</div>
   </td>
   <td data-label="İşlem" class="td-action">
     <form class="inline" method="post" action="{{ url_for('close_position') }}" onsubmit="return confirm('{{ p.symbol }} pozisyonunu kapatmak istediginize emin misiniz?');">
