@@ -505,7 +505,12 @@ class AndroidRunner:
                 margin_usd=getattr(pos, "margin_usd", 0.0) or 0.0,
                 highest_price=float(getattr(pos, "highest_price", 0) or entry),
             )
-            pnl = float(res.get("net_pnl", res.get("pnl", 0.0)))
+            if market == "FUTURES":
+                direction = str(getattr(pos, "side", "LONG") or "LONG").upper()
+                gross = ((price - entry) if direction == "LONG" else (entry - price)) * qty
+            else:
+                gross = (price - entry) * qty
+            pnl = gross - fee
             pnl_pct = float(res.get("pnl_pct", 0.0))
             side_tag = f" ({pos.side})" if market == "FUTURES" and getattr(pos, "side", None) else ""
             out.append(f"  └ <b>{pos.symbol}</b>{side_tag}: {pnl:+.2f} {unit} ({pnl_pct:+.2f}%)")
