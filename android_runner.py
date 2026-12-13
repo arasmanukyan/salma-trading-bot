@@ -49,6 +49,43 @@ from logging.handlers import RotatingFileHandler
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 os.chdir(BASE_DIR)
 
+def _load_persistent_env():
+    """Load TELEGRAM_TOKEN / TELEGRAM_CHAT_ID / GITHUB_TOKEN from .env, .bashrc or profile."""
+    candidates = [
+        os.path.join(BASE_DIR, ".env"),
+        os.path.join(os.path.expanduser("~"), ".env"),
+        os.path.join(os.path.expanduser("~"), ".bashrc"),
+        os.path.join(os.path.expanduser("~"), ".profile"),
+    ]
+    pat = re.compile(r'^(?:export\s+)?([A-Z0-9_]+)\s*=\s*["\']?([^"\'\r\n#]+)["\']?')
+    for path in candidates:
+        if not os.path.isfile(path):
+            continue
+        try:
+            with open(path, "r", encoding="utf-8", errors="ignore") as ef:
+                for line in ef:
+                    m = pat.match(line.strip())
+                    if m:
+                        k, v = m.group(1), m.group(2).strip()
+                        if k in ("TELEGRAM_TOKEN", "TELEGRAM_CHAT_ID", "GITHUB_TOKEN", "GH_TOKEN", "GITHUB_REPOSITORY") and v and not os.environ.get(k):
+                            os.environ[k] = v
+        except Exception:
+            pass
+    # Backfill local .env so future restarts always have it even without .bashrc
+    if os.environ.get("TELEGRAM_TOKEN") and os.environ.get("TELEGRAM_CHAT_ID"):
+        dot_env = os.path.join(BASE_DIR, ".env")
+        if not os.path.isfile(dot_env):
+            try:
+                with open(dot_env, "w", encoding="utf-8") as out:
+                    for key in ("TELEGRAM_TOKEN", "TELEGRAM_CHAT_ID", "GITHUB_TOKEN", "GITHUB_REPOSITORY"):
+                        if os.environ.get(key):
+                            out.write(f"{key}={os.environ[key]}\n")
+            except Exception:
+                pass
+
+_load_persistent_env()
+
+
 CHECK_INTERVAL = 3          # saniye - TP/SL/BE kontrol dongusu
 SCAN_MINUTE = 2              # her saatin 02. dakikasi (mum kapanisi sonrasi)
 SCAN_WINDOW = 5              # :02 - :05 arasi tarama penceresi
@@ -561,6 +598,59 @@ class AndroidRunner:
         except Exception as exc:
             log.exception(f"Tarama hatasi: {exc}")
 
+    def _self_update_and_restart(self, source="remote"):
+        import subprocess
+        log.info(f"Uzaktan guncelleme ve yeniden baslatma basliyor ({source})...")
+        try:
+            self.engine.send_tg(f"🔄 <b>Bot güncelleniyor ve yeniden başlatılıyor</b> ({source})...")
+        except Exception:
+            pass
+        try:
+            self._sync_push(force=True)
+        except Exception:
+            pass
+        try:
+            res = subprocess.run(["git", "pull", "--rebase", "origin", "main"], cwd=BASE_DIR, capture_output=True, text=True, timeout=30)
+            log.info(f"git pull cikti: {res.stdout.strip()} {res.stderr.strip()}")
+        except Exception as exc:
+            log.warning(f"git pull hatasi: {exc}")
+        try:
+            if os.path.exists(LOCK_FILE):
+                os.remove(LOCK_FILE)
+        except Exception:
+            pass
+        os.execv(sys.executable, [sys.executable] + sys.argv)
+
+    def _check_remote_update(self):
+        now_ts = time.time()
+        if now_ts - getattr(self, "_last_upd_poll", 0.0) < 15.0:
+            return
+        self._last_upd_poll = now_ts
+        try:
+            import github_sync as _gs
+            trig = _gs.read_update_trigger(timeout=6)
+            if not isinstance(trig, dict):
+                return
+            req_at = str(trig.get("requested_at") or "").strip()
+            if not req_at:
+                return
+            seen_file = os.path.join(BASE_DIR, ".last_update_trigger")
+            prev = ""
+            if os.path.isfile(seen_file):
+                with open(seen_file, "r", encoding="utf-8") as sf:
+                    prev = sf.read().strip()
+            if not prev:
+                # Ilk goruste mevcut eski tetigi kaydet, gereksiz restart atma
+                with open(seen_file, "w", encoding="utf-8") as sf:
+                    sf.write(req_at)
+                return
+            if req_at != prev:
+                with open(seen_file, "w", encoding="utf-8") as sf:
+                    sf.write(req_at)
+                self._self_update_and_restart(trig.get("source") or "github")
+        except Exception as exc:
+            log.debug(f"Remote update kontrol hatasi: {exc}")
+
     def _poll_telegram_commands(self):
         try:
             import requests as _req
@@ -600,6 +690,8 @@ class AndroidRunner:
                     triggered = "telegram"
                 elif text.startswith("/durum") or text.startswith("/status"):
                     self._send_hourly_report(0.0)
+                elif text.startswith("/guncelle") or text.startswith("/update") or text.startswith("/restart"):
+                    self._self_update_and_restart("telegram")
             return triggered
         except Exception as exc:
             log.debug(f"Telegram komut kontrol hatasi: {exc}")
@@ -660,6 +752,8 @@ class AndroidRunner:
 
                 # 2) DB degistiyse (islem, bakiye, BE kilidi) GitHub'a gonder
                 self._sync_push()
+
+                self._check_remote_update()
 
                 # 3) Saat basinda veya uzaktan (/scan / Scan Now) yeni alim taramasi
                 now = datetime.now(TG)

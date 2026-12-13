@@ -431,3 +431,61 @@ if __name__ == "__main__":
         print("pull:", pull_db(args.db))
     if args.push:
         print("push:", push_db(args.db, args.message))
+
+
+def trigger_remote_update(source="pc") -> tuple[bool, str]:
+    """Write update_trigger.json on GitHub main so Android runner pulls & restarts."""
+    import json as _json
+    from datetime import datetime as _dt, timezone as _tz, timedelta as _td
+    if not _token() or not _repo():
+        _warn_no_token("update trigger")
+        return False, "GITHUB_TOKEN veya GITHUB_REPOSITORY tanimli degil."
+    url = _contents_url("update_trigger.json")
+    now_iso = _dt.now(_tz(_td(hours=3))).isoformat(timespec="seconds")
+    body = _json.dumps({"requested_at": now_iso, "source": source}, indent=2).encode("utf-8")
+    content = base64.b64encode(body).decode("ascii")
+    for attempt in range(1, 4):
+        try:
+            sha = None
+            meta = requests.get(url, headers=_headers(), params={"ref": _branch()}, timeout=15)
+            if meta.status_code == 200:
+                sha = (meta.json() or {}).get("sha")
+            elif meta.status_code != 404:
+                time.sleep(1)
+                continue
+            payload = {"message": f"Trigger remote update ({source})", "content": content, "branch": _branch()}
+            if sha:
+                payload["sha"] = sha
+            res = requests.put(url, headers=_headers(), json=payload, timeout=20)
+            if res.status_code in (200, 201):
+                return True, now_iso
+            if res.status_code in (409, 422):
+                continue
+            return False, f"GitHub HTTP {res.status_code}"
+        except Exception as exc:
+            if attempt == 3:
+                return False, str(exc)
+            time.sleep(1)
+    return False, "GitHub istegi basarisiz oldu."
+
+
+def read_update_trigger(timeout=10):
+    """Fetch update_trigger.json from GitHub main."""
+    import json as _json
+    raw = _download_bytes("update_trigger.json", timeout=timeout)
+    if not raw:
+        repo = _repo()
+        if repo:
+            try:
+                raw_url = f"https://raw.githubusercontent.com/{repo}/{_branch()}/update_trigger.json"
+                r = requests.get(raw_url, params={"t": int(time.time())}, timeout=timeout)
+                if r.status_code == 200 and r.content:
+                    raw = r.content
+            except Exception:
+                pass
+    if not raw:
+        return None
+    try:
+        return _json.loads(raw.decode("utf-8"))
+    except Exception:
+        return None
