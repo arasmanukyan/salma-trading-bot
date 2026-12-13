@@ -544,10 +544,14 @@ class AndroidRunner:
         except Exception as exc:
             log.warning(f"Saatlik rapor gonderim hatasi: {exc}")
 
-    def run_scan(self):
-        self.last_scan_hour = datetime.now(TG).hour
+    def run_scan(self, manual=False, source=""):
+        if not manual:
+            self.last_scan_hour = datetime.now(TG).hour
         self.stats["scans"] += 1
-        log.info("Saatlik tam tarama basliyor...")
+        label = f"Uzaktan ({source})" if manual else "Saatlik"
+        log.info(f"{label} tam tarama basliyor...")
+        if manual:
+            self.engine.send_tg(f"⚡ <b>Uzaktan tarama başlatıldı</b> ({source})...")
         started = time.time()
         try:
             self.engine.scan_once()
@@ -556,6 +560,78 @@ class AndroidRunner:
             self._send_hourly_report(elapsed)
         except Exception as exc:
             log.exception(f"Tarama hatasi: {exc}")
+
+    def _poll_telegram_commands(self):
+        try:
+            import requests as _req
+            token = (getattr(self.engine, "tg_token", None)
+                     or os.getenv("TELEGRAM_TOKEN")
+                     or os.getenv("TELEGRAM_BOT_TOKEN") or "")
+            allowed_chat = str(getattr(self.engine, "tg_chat_id", None)
+                               or os.getenv("TELEGRAM_CHAT_ID") or "").strip()
+            if not token or not allowed_chat:
+                return None
+
+            offset = getattr(self, "_tg_offset", None)
+            params = {"timeout": 0, "allowed_updates": '["message"]'}
+            if offset is not None:
+                params["offset"] = offset
+            r = _req.get(f"https://api.telegram.org/bot{token}/getUpdates",
+                         params=params, timeout=5)
+            if r.status_code != 200:
+                return None
+            data = r.json()
+            if not data.get("ok"):
+                return None
+
+            triggered = None
+            for upd in data.get("result", []):
+                uid = upd.get("update_id")
+                if uid is not None:
+                    self._tg_offset = uid + 1
+                msg = upd.get("message") or {}
+                chat_id = str((msg.get("chat") or {}).get("id") or "").strip()
+                if chat_id != allowed_chat:
+                    continue
+                text = (msg.get("text") or "").strip().lower()
+                if text.startswith("/scan"):
+                    triggered = "telegram"
+                elif text.startswith("/durum") or text.startswith("/status"):
+                    self._send_hourly_report(0.0)
+            return triggered
+        except Exception as exc:
+            log.debug(f"Telegram komut kontrol hatasi: {exc}")
+            return None
+
+    def _poll_github_trigger(self):
+        try:
+            import github_sync as _gs
+            trig = _gs.read_scan_trigger(timeout=6)
+            if not isinstance(trig, dict):
+                return None
+            req_at = str(trig.get("requested_at") or "").strip()
+            if not req_at:
+                return None
+            if not hasattr(self, "_last_trigger_at"):
+                self._last_trigger_at = req_at
+                return None
+            if req_at != self._last_trigger_at:
+                self._last_trigger_at = req_at
+                return str(trig.get("source") or "dashboard")
+            return None
+        except Exception as exc:
+            log.debug(f"GitHub trigger kontrol hatasi: {exc}")
+            return None
+
+    def _check_remote_scan(self):
+        now_ts = time.time()
+        if now_ts - getattr(self, "_last_remote_poll", 0.0) < 8.0:
+            return None
+        self._last_remote_poll = now_ts
+        src = self._poll_telegram_commands()
+        if src:
+            return src
+        return self._poll_github_trigger()
 
     # ---------------- ana dongu ----------------
     def _sync_push(self, force=False):
@@ -583,11 +659,16 @@ class AndroidRunner:
                 # 2) DB degistiyse (islem, bakiye, BE kilidi) GitHub'a gonder
                 self._sync_push()
 
-                # 3) Saat basinda yeni alim taramasi
+                # 3) Saat basinda veya uzaktan (/scan / Scan Now) yeni alim taramasi
                 now = datetime.now(TG)
                 if self.should_scan(now):
-                    self.run_scan()
+                    self.run_scan(manual=False)
                     self._sync_push(force=True)
+                else:
+                    remote_src = self._check_remote_scan()
+                    if remote_src:
+                        self.run_scan(manual=True, source=remote_src)
+                        self._sync_push(force=True)
 
                 # 4) Dakikada bir ozet satiri
                 if time.time() - last_report >= 60:

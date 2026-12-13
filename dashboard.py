@@ -205,7 +205,13 @@ form.inline{margin:0}
   .lbl-short{display:inline}
 }
 </style></head><body>
-<h1>SALMA v3.0 + Twin Range Filter - Canlı Kontrol Paneli</h1>
+<div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
+  <h1 style="margin:0">SALMA v3.0 + Twin Range Filter - Canlı Kontrol Paneli</h1>
+  <div style="display:flex;align-items:center;gap:8px">
+    <span id="scan-status" style="font-size:12px;color:#8b949e"></span>
+    <button type="button" id="btn-scan-now" onclick="triggerScanNow()" style="background:#238636;color:#fff;border:0;border-radius:6px;padding:8px 14px;font-size:13px;font-weight:700;cursor:pointer;white-space:nowrap">⚡ Scan Now</button>
+  </div>
+</div>
 <div class="sub">BIST Limit: Maks 3 işlem (100.000 TL) | Spot Limit: Maks 4 işlem (1.500 $) | Futures: Maks 2 işlem (500 $, max 3x) | Otomatik Yenileme: 30 sn | Canlı fiyat: 15 sn</div>
 <div class="layout">
   <div class="col">
@@ -630,6 +636,32 @@ async function refreshPnl() {
 }
 refreshCharts();
 setInterval(refreshPnl, 15000);
+
+function triggerScanNow() {
+  const btn = document.getElementById('btn-scan-now');
+  const st = document.getElementById('scan-status');
+  if (!btn || btn.disabled) return;
+  btn.disabled = true;
+  btn.textContent = '⏳ Gönderiliyor...';
+  if (st) st.textContent = '';
+  fetch('/api/scan-now', { method: 'POST', headers: {'Content-Type': 'application/json'} })
+    .then(r => r.json())
+    .then(d => {
+      if (d.ok) {
+        btn.textContent = '✓ stek letildi';
+        if (st) st.textContent = 'Bot ~10 sn içinde taramaya başlayacak';
+      } else {
+        btn.textContent = '⚠ Hata';
+        if (st) st.textContent = d.error || 'Tetiklenemedi';
+      }
+      setTimeout(() => { btn.disabled = false; btn.textContent = '⚡ Scan Now'; }, 8000);
+    })
+    .catch(() => {
+      btn.disabled = false;
+      btn.textContent = '⚡ Scan Now';
+      if (st) st.textContent = 'Bağlantı hatası';
+    });
+}
 </script>
 </body></html>"""
 
@@ -1587,6 +1619,16 @@ def api_trigger_tp_sell():
         return jsonify(sold=True, pnl=round(trade.pnl, 2), net_pnl_usd=round(net, 2))
     finally:
         _SELL_LOCK.release()
+
+
+
+
+@app.route("/api/scan-now", methods=["POST"])
+def api_scan_now():
+    ok, info = github_sync.trigger_remote_scan(source="render_dashboard")
+    if ok:
+        return jsonify({"ok": True, "requested_at": info})
+    return jsonify({"ok": False, "error": info}), 500
 
 
 if __name__ == "__main__":
