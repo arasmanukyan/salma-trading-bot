@@ -688,17 +688,41 @@ def _binance_price(symbol: str):
 
 
 def _futures_price(symbol: str):
-    """Binance USDⓈ-M futures mark/last price (BTC/USDT -> BTCUSDT)."""
+    """USDⓈ-M futures last price with multi-exchange fallback (Binance -> Bybit -> KuCoin)."""
+    clean = symbol.replace("/", "").replace(":USDT", "")
     try:
         r = requests.get(
             "https://fapi.binance.com/fapi/v1/ticker/price",
-            params={"symbol": symbol.replace("/", "")}, timeout=4,
+            params={"symbol": clean}, timeout=3,
         )
         if r.ok:
             return float(r.json()["price"])
     except Exception:
         pass
-    return _binance_price(symbol)  # spot fallback
+    try:
+        r = requests.get(
+            "https://api.bybit.com/v5/market/tickers",
+            params={"category": "linear", "symbol": clean}, timeout=4,
+        )
+        if r.ok:
+            lst = ((r.json().get("result") or {}).get("list") or [])
+            if lst and lst[0].get("lastPrice"):
+                return float(lst[0]["lastPrice"])
+    except Exception:
+        pass
+    try:
+        kc_sym = clean[:-4] + "USDTM" if clean.endswith("USDT") else clean
+        r = requests.get(
+            "https://api-futures.kucoin.com/api/v1/ticker",
+            params={"symbol": kc_sym}, timeout=4,
+        )
+        if r.ok:
+            p = (r.json().get("data") or {}).get("price")
+            if p is not None:
+                return float(p)
+    except Exception:
+        pass
+    return _binance_price(symbol)
 
 
 def _kucoin_price(symbol: str):
