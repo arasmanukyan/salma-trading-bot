@@ -1,4 +1,4 @@
-﻿#!/usr/bin/env python3
+#!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """Android 9 / Termux 7-24 calistirici (SALMA + Twin Range Filter).
 
@@ -483,6 +483,34 @@ class AndroidRunner:
             nxt = nxt + timedelta(hours=1)
         return nxt.strftime("%H:%M")
 
+    def _format_pos_lines(self, market, positions, unit):
+        out = []
+        for pos in positions:
+            price = get_live_price(market, pos.symbol)
+            if not price or price <= 0:
+                out.append(f"  └ {pos.symbol}: fiyat alınamadı")
+                continue
+            qty = float(pos.quantity)
+            entry = float(pos.entry_price)
+            fee = self.pm.calculate_commission(market, price * qty)
+            res = self.evaluate_position_exit(
+                market, entry, qty, price, fee,
+                tp_switch_enabled=getattr(pos, "tp_switch_enabled", 0),
+                tp_target_usd=getattr(pos, "tp_target_usd", 2.0),
+                breakeven_locked=getattr(pos, "breakeven_locked", 0),
+                stop_loss=getattr(pos, "stop_loss", 0) or 0,
+                risk_rules=self.risk_rules,
+                direction=getattr(pos, "side", "LONG") or "LONG",
+                leverage=getattr(pos, "leverage", 1) or 1,
+                margin_usd=getattr(pos, "margin_usd", 0.0) or 0.0,
+                highest_price=float(getattr(pos, "highest_price", 0) or entry),
+            )
+            pnl = float(res.get("net_pnl", res.get("pnl", 0.0)))
+            pnl_pct = float(res.get("pnl_pct", 0.0))
+            side_tag = f" ({pos.side})" if market == "FUTURES" and getattr(pos, "side", None) else ""
+            out.append(f"  └ <b>{pos.symbol}</b>{side_tag}: {pnl:+.2f} {unit} ({pnl_pct:+.2f}%)")
+        return out
+
     def _send_hourly_report(self, elapsed_sec):
         try:
             pm = self.engine.bot.portfolio
@@ -496,12 +524,17 @@ class AndroidRunner:
 
             lines = [
                 f"📊 <b>Saatlik Durum Raporu ({now_str})</b>",
-                f"BIST Kasa: <b>{bist_bal:,.2f} </b> ({len(bist_pos)}/3 açık)",
-                f"Spot Kasa: <b>{cry_bal:,.2f} $</b> ({len(cry_pos)}/4 açık)",
-                f"Futures Kasa: <b>{fut_bal:,.2f} $</b> ({len(fut_pos)}/2 açık)",
-                f"Tarama Süresi: {elapsed_sec:.1f} sn | Kontrol: her {CHECK_INTERVAL} sn",
-                "Panel: https://salma-trading-bot.onrender.com/"
+                f"BIST Kasa: <b>{bist_bal:,.2f} TL</b> ({len(bist_pos)}/3 açık)"
             ]
+            lines.extend(self._format_pos_lines("BIST", bist_pos, "TL"))
+
+            lines.append(f"Spot Kasa: <b>{cry_bal:,.2f} $</b> ({len(cry_pos)}/4 açık)")
+            lines.extend(self._format_pos_lines("CRYPTO", cry_pos, "$"))
+
+            lines.append(f"Futures Kasa: <b>{fut_bal:,.2f} $</b> ({len(fut_pos)}/2 açık)")
+            lines.extend(self._format_pos_lines("FUTURES", fut_pos, "$"))
+
+            lines.append(f"Tarama: {elapsed_sec:.1f} sn | Kontrol: her {CHECK_INTERVAL} sn")
             self.engine.send_tg("\n".join(lines))
         except Exception as exc:
             log.warning(f"Saatlik rapor gonderim hatasi: {exc}")
