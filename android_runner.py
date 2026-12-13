@@ -49,7 +49,7 @@ from logging.handlers import RotatingFileHandler
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 os.chdir(BASE_DIR)
 
-CHECK_INTERVAL = 15          # saniye - TP/SL/BE kontrol dongusu
+CHECK_INTERVAL = 3          # saniye - TP/SL/BE kontrol dongusu
 SCAN_MINUTE = 2              # her saatin 02. dakikasi (mum kapanisi sonrasi)
 SCAN_WINDOW = 5              # :02 - :05 arasi tarama penceresi
 PUSH_COOLDOWN = 60           # saniye - ust uste push olmasin
@@ -400,6 +400,12 @@ class AndroidRunner:
         entry = float(pos.entry_price)
         fee = self.pm.calculate_commission(market, price * qty)
 
+        # highest_price takibi (once guncelle ki trailing stop zirveyi gorsun)
+        highest = max(float(getattr(pos, "highest_price", 0) or 0), price, entry)
+        if highest > float(getattr(pos, "highest_price", 0) or 0):
+            self.pm.update_position_highest_price(market, pos.symbol, highest)
+            pos.highest_price = highest
+
         res = self.evaluate_position_exit(
             market, entry, qty, price, fee,
             tp_switch_enabled=getattr(pos, "tp_switch_enabled", 0),
@@ -410,31 +416,31 @@ class AndroidRunner:
             direction=getattr(pos, "side", "LONG") or "LONG",
             leverage=getattr(pos, "leverage", 1) or 1,
             margin_usd=getattr(pos, "margin_usd", 0.0) or 0.0,
+            highest_price=highest,
         )
 
-        # highest_price takibi (istatistik / trailing)
-        highest = max(float(getattr(pos, "highest_price", 0) or 0), price, entry)
-        if highest > float(getattr(pos, "highest_price", 0) or 0):
-            self.pm.update_position_highest_price(market, pos.symbol, highest)
-            pos.highest_price = highest
-
-        # Breakeven kilidi kalici
-        if res["lock_breakeven"]:
+        # Ilk kar kilidi veya trailing stop yukari tasima
+        if res.get("lock_breakeven"):
             be_stop = res["breakeven_stop"]
             self.pm.update_position_breakeven(market, pos.symbol, 1, be_stop)
             pos.breakeven_locked = 1
             pos.stop_loss = be_stop
-            log.info(f"[{market}] {pos.symbol} BREAKEVEN kilitlendi -> stop {be_stop:.8g}")
+            log.info(f"[{market}] {pos.symbol} KAR KILIDI aktif -> stop {be_stop:.8g}")
             self.engine.send_tg(
-                f"🛡️ <b>Başabaş Kilidi [{market}] {pos.symbol}</b>\n"
-                f"Fiyat: {price:.8g}\nStop: {be_stop:.8g}\n"
-                f"Bu seviyeden sonra kapanış komisyon üstü kârla olur."
+                f"\U0001f6e1\ufe0f <b>K\u00e2r Kilidi Aktif [{market}] {pos.symbol}</b>\n"
+                f"Fiyat: {price:.8g}\nKilitli Stop: {be_stop:.8g}\n"
+                f"Zirveden %0.30 izleyen stop devrede."
             )
+        elif res.get("stop_updated") and res.get("breakeven_stop"):
+            be_stop = res["breakeven_stop"]
+            self.pm.update_position_breakeven(market, pos.symbol, 1, be_stop)
+            pos.stop_loss = be_stop
+            log.info(f"[{market}] {pos.symbol} TRAILING STOP yukseldi -> {be_stop:.8g}")
 
         if res["sell"]:
             self._close(market, pos, price, res)
             return True
-        return res["lock_breakeven"]
+        return bool(res.get("lock_breakeven") or res.get("stop_updated"))
 
     def _close(self, market, pos, price, res):
         trade, gap_note = self.engine._exit_with_gap_check(
@@ -500,7 +506,7 @@ class AndroidRunner:
             "🤖 <b>Android 7/24 Runner başlatıldı</b>\n"
             f"Pozisyon kontrolü: her {CHECK_INTERVAL} sn\n"
             f"Yeni alım taraması: her saat :{SCAN_MINUTE:02d}\n"
-            "TP +%2.20 · SL -%1.30 · BE +%1.20 → +%0.30 (SPOT)"
+            "Trail +%1.45 (-%0.30) | SL -%1.80 (SPOT)"
         )
         log.info("7/24 dongu basladi.")
         next_scan_hint = None
