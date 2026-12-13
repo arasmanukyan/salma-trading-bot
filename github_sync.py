@@ -397,9 +397,19 @@ def trigger_remote_scan(source="dashboard") -> tuple[bool, str]:
 
 
 def read_scan_trigger(timeout=10):
-    """Fetch scan_trigger.json from GitHub main; returns dict or None."""
+    """Fetch scan_trigger.json from GitHub main (works with or without GITHUB_TOKEN)."""
     import json as _json
     raw = _download_bytes("scan_trigger.json", timeout=timeout)
+    if not raw:
+        repo = _repo()
+        if repo:
+            try:
+                raw_url = f"https://raw.githubusercontent.com/{repo}/{_branch()}/scan_trigger.json"
+                r = requests.get(raw_url, params={"t": int(time.time())}, timeout=timeout)
+                if r.status_code == 200 and r.content:
+                    raw = r.content
+            except Exception:
+                pass
     if not raw:
         return None
     try:

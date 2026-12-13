@@ -564,10 +564,12 @@ class AndroidRunner:
     def _poll_telegram_commands(self):
         try:
             import requests as _req
-            token = (getattr(self.engine, "tg_token", None)
+            token = (getattr(self.engine, "token", None)
+                     or getattr(self.engine, "tg_token", None)
                      or os.getenv("TELEGRAM_TOKEN")
                      or os.getenv("TELEGRAM_BOT_TOKEN") or "")
-            allowed_chat = str(getattr(self.engine, "tg_chat_id", None)
+            allowed_chat = str(getattr(self.engine, "chat_id", None)
+                               or getattr(self.engine, "tg_chat_id", None)
                                or os.getenv("TELEGRAM_CHAT_ID") or "").strip()
             if not token or not allowed_chat:
                 return None
@@ -594,7 +596,7 @@ class AndroidRunner:
                 if chat_id != allowed_chat:
                     continue
                 text = (msg.get("text") or "").strip().lower()
-                if text.startswith("/scan"):
+                if text.startswith("/scan") or text.startswith("/tara"):
                     triggered = "telegram"
                 elif text.startswith("/durum") or text.startswith("/status"):
                     self._send_hourly_report(0.0)
