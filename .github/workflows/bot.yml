@@ -1,9 +1,12 @@
 ﻿name: SALMA 7/24 Trading Bot
 
 on:
-  schedule:
-    - cron: '2 * * * *'
-    - cron: '17,32,47 * * * *'
+  # Cron devre disi: 7/24 calisma artik Android/Termux uzerindeki
+  # android_runner.py tarafindan yapiliyor. Cakismayi onlemek icin
+  # zamanlanmis tetikleyiciler kapatildi; yalnizca elle calistirma aciktir.
+  # schedule:
+  #   - cron: '2 * * * *'
+  #   - cron: '17,32,47 * * * *'
   workflow_dispatch:
 
 permissions:

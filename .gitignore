@@ -5,3 +5,7 @@ config.json
 .env
 .env.*
 *.env
+.venv*/
+.android_runner.lock
+android_runner.log*
+*.db.pushbak
