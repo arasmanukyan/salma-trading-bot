@@ -688,8 +688,11 @@ def _binance_price(symbol: str):
 
 
 def _futures_price(symbol: str):
-    """USDⓈ-M futures last price with multi-exchange fallback (Binance -> Bybit -> KuCoin)."""
+    """USDⓈ-M futures last price (Binance primary + geo-unrestricted fallbacks for Render US)."""
     clean = symbol.replace("/", "").replace(":USDT", "")
+    base = clean[:-4] if clean.endswith("USDT") else clean
+
+    # 1) Binance USD-M Futures (works from non-US regions)
     try:
         r = requests.get(
             "https://fapi.binance.com/fapi/v1/ticker/price",
@@ -699,6 +702,47 @@ def _futures_price(symbol: str):
             return float(r.json()["price"])
     except Exception:
         pass
+
+    # 2) Gate.io USDT Perpetual (unrestricted from US/Render)
+    try:
+        r = requests.get(
+            "https://api.gateio.ws/api/v4/futures/usdt/tickers",
+            params={"contract": f"{base}_USDT"}, timeout=4,
+        )
+        if r.ok:
+            arr = r.json()
+            if isinstance(arr, list) and arr and arr[0].get("last"):
+                return float(arr[0]["last"])
+    except Exception:
+        pass
+
+    # 3) MEXC Futures (unrestricted from US/Render)
+    try:
+        r = requests.get(
+            "https://contract.mexc.com/api/v1/contract/ticker",
+            params={"symbol": f"{base}_USDT"}, timeout=4,
+        )
+        if r.ok:
+            data = (r.json().get("data") or {})
+            if isinstance(data, dict) and data.get("lastPrice"):
+                return float(data["lastPrice"])
+    except Exception:
+        pass
+
+    # 4) OKX Swap (unrestricted from US/Render)
+    try:
+        r = requests.get(
+            "https://www.okx.com/api/v5/market/ticker",
+            params={"instId": f"{base}-USDT-SWAP"}, timeout=4,
+        )
+        if r.ok:
+            arr = (r.json().get("data") or [])
+            if arr and arr[0].get("last"):
+                return float(arr[0]["last"])
+    except Exception:
+        pass
+
+    # 5) Bybit Linear & KuCoin Futures
     try:
         r = requests.get(
             "https://api.bybit.com/v5/market/tickers",
@@ -710,11 +754,11 @@ def _futures_price(symbol: str):
                 return float(lst[0]["lastPrice"])
     except Exception:
         pass
+
     try:
-        kc_sym = clean[:-4] + "USDTM" if clean.endswith("USDT") else clean
         r = requests.get(
             "https://api-futures.kucoin.com/api/v1/ticker",
-            params={"symbol": kc_sym}, timeout=4,
+            params={"symbol": f"{base}USDTM"}, timeout=4,
         )
         if r.ok:
             p = (r.json().get("data") or {}).get("price")
@@ -722,6 +766,7 @@ def _futures_price(symbol: str):
                 return float(p)
     except Exception:
         pass
+
     return _binance_price(symbol)
 
 
