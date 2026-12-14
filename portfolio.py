@@ -114,11 +114,18 @@ class PortfolioManager:
             except Exception as e:
                 logger.warning(f"Could not load Telegram config from {config_path}: {e}")
 
-        # Fallback to config.json
+        # Fallback to config.json (support token, bot_token, fallback_token, chat_id, fallback_chat_id)
         if not self.telegram_token:
-            self.telegram_token = self.telegram_config.get('fallback_token', '')
+            self.telegram_token = (
+                self.telegram_config.get('token')
+                or self.telegram_config.get('bot_token')
+                or self.telegram_config.get('fallback_token', '')
+            )
         if not self.telegram_chat_id:
-            self.telegram_chat_id = self.telegram_config.get('fallback_chat_id', '')
+            self.telegram_chat_id = str(
+                self.telegram_config.get('chat_id')
+                or self.telegram_config.get('fallback_chat_id', '')
+            )
 
         # Environment variables take precedence (secrets must never live in files)
         env_token = os.environ.get("TELEGRAM_TOKEN") or os.environ.get("TELEGRAM_BOT_TOKEN")
