@@ -77,26 +77,26 @@ def evaluate_position_exit(market, entry_price, quantity, current_price, exit_fe
         trail_gap = 0.0
         tp_usd = None
         be_usd = None
-        be_move = 0.0025
+        be_move = 0.0045
     elif is_bist:
         tp_pct = float(rr.get("bist_tp_pct", 0.02))
-        be_pct = float(rr.get("bist_be_pct", 0.01))
+        be_pct = float(rr.get("bist_be_pct", 0.014))
         stop_pct = float(rr.get("bist_stop_pct", 0.05))
         trail_gap = 0.0
         tp_usd = None
         be_usd = None
-        be_move = 0.0025
+        be_move = 0.0045
     else:
         # SPOT: Siki Trailing Stop (+1.45% aktivasyon, zirveden %0.30 takip, -%1.80 SL)
         tp_pct = None
-        be_pct = float(rr.get("crypto_be_pct", 0.0145))
-        stop_pct = float(rr.get("crypto_stop_pct", 0.018))
-        trail_gap = float(rr.get("crypto_trail_gap", 0.0030))
+        be_pct = float(rr.get("crypto_be_pct", 0.016))
+        stop_pct = float(rr.get("crypto_stop_pct", 0.028))
+        trail_gap = float(rr.get("crypto_trail_gap", 0.0045))
         tp_usd = None
         be_usd = None
-        be_move = 0.0025
+        be_move = 0.0045
 
-    mult = float(rr.get("breakeven_mult", 1.0025))
+    mult = float(rr.get("breakeven_mult", 1.006))
     target_usd = float(tp_target_usd or 2.0)
 
     def result(sell=False, reason="", lock=False, new_stop=None, stop_upd=False):
