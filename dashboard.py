@@ -145,7 +145,7 @@ th{background:#1f242c;color:#8b949e;white-space:nowrap}
 .pg.dots{border:0;background:transparent;color:#8b949e;min-width:20px}
 .layout{display:grid;grid-template-columns:1fr 1fr;gap:12px;align-items:stretch;margin-bottom:24px}
 .col{display:contents}
-.layout .card{height:100%;min-height:205px;max-height:225px;padding:12px 16px;display:flex;flex-direction:column;overflow:hidden}
+.layout .card{height:100%;min-height:225px;max-height:255px;padding:12px 16px;display:flex;flex-direction:column;overflow:hidden}
 .card-top{display:flex;justify-content:space-between;align-items:baseline;gap:8px}
 .kasa-card h3{font-size:11px;margin:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .base-inline{font-size:11px;color:#8b949e;white-space:nowrap}
@@ -229,6 +229,13 @@ form.inline{margin:0}
     </div>
     <div class="val val-compact" id="eq-{{ key }}" data-value="{{ s.live_equity }}">{{ s.live_equity|fmt_money }} {{ s.cur_symbol }}</div>
     <div class="substat sum-line {{ 'pos' if s.total_pnl >= 0 else 'neg' }}" id="sum-{{ key }}">Açık K/Z: {% if s.open_count > 0 %}{{ osign }}{{ s.unrealized_pnl|abs|fmt_money }} {{ s.cur_symbol }}{% else %}Yok{% endif %} · Başlangıca Göre: {{ tsign }}{{ s.total_pnl|abs|fmt_money }} {{ s.cur_symbol }} ({{ psign }}%{{ "%.2f"|format(s.total_pnl_pct|abs) }}) · Boş Nakit: {{ s.cash|fmt_money }} {{ s.cur_symbol }}</div>
+    {% if key == 'CRYPTO' %}
+    <div class="substat" style="color:#58a6ff;font-size:11px;margin-top:3px">Kurallar: TP: Trailing (Zirve -%0.45) &middot; Kilit: +%1.60 (min +%1.15) &middot; SL: -%2.80</div>
+    {% elif key == 'FUTURES' %}
+    <div class="substat" style="color:#d2a8ff;font-size:11px;margin-top:3px">Kurallar: TP: +%1.20 (+%3.60) &middot; Kilit: +%0.70 &rarr; +%0.45 &middot; SL: -%1.50 (-%4.50)</div>
+    {% elif key == 'BIST' %}
+    <div class="substat" style="color:#3fb950;font-size:11px;margin-top:3px">Kurallar: TP: +%2.00 &middot; Kilit: +%1.40 &rarr; +%0.60 &middot; SL: -%5.00</div>
+    {% endif %}
     <div class="substat meta-line" id="meta-{{ key }}">Başlangıç: {{ s.started_at_fmt }} · Süre &amp; Günlük Ort.: {{ "%.0f"|format(s.elapsed_hours) }} saat ({{ dsign }}{{ s.daily_avg|abs|fmt_money }} {{ s.cur_symbol }} / {{ dpsign }}%{{ "%.2f"|format(s.daily_avg_pct|abs) }})</div>
     <div class="pos-strip" id="posstrip-{{ key }}">
     {% set mine = positions | selectattr('market', 'equalto', key) | list %}
