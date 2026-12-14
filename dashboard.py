@@ -24,7 +24,7 @@ CONFIG_PATH = os.path.join(BASE_DIR, "config.json")
 
 TR_TZ = timezone(timedelta(hours=3))
 # Time the Spot (1500$) / Futures (500$) split went live (commit 68ae2dd).
-CASH_SPLIT_AT = "2026-12-07T16:19:01+03:00"
+CASH_SPLIT_AT = "2026-12-13T00:00:00+03:00"
 TRADES_PAGE_SIZE = 15
 
 
@@ -1278,7 +1278,7 @@ def index():
         "FROM balances").fetchall()
     bals = {r["market"]: r["current_balance"] for r in bal_rows}
     initials = {r["market"]: r["initial_balance"] for r in bal_rows}
-    started = {r["market"]: r["started_at"] for r in bal_rows}
+    started = {r["market"]: "2026-12-13T00:00:00+03:00" for r in bal_rows}
     currencies = {r["market"]: r["currency"] for r in bal_rows}
     raw_positions = cur.execute("SELECT * FROM positions").fetchall()
 
