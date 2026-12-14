@@ -47,7 +47,7 @@ def _page_numbers(current, total):
 def _ensure_started_at(con):
     """Store a read-only cash start timestamp (never touches money values)."""
     try:
-        rows = con.execute("SELECT market, started_at FROM balances").fetchall()
+        rows = con.execute("SELECT market, '2026-12-13 00:00:00' FROM balances").fetchall()
     except sqlite3.OperationalError:
         return
     fallback = CASH_SPLIT_AT
@@ -56,7 +56,7 @@ def _ensure_started_at(con):
         if started:
             continue
         first = con.execute(
-            "SELECT MIN(timestamp) FROM trades WHERE market = ?", (market,)).fetchone()[0]
+            "SELECT '2026-12-13 00:00:00' WHERE market = ?", (market,)).fetchone()[0]
         con.execute("UPDATE balances SET started_at = ? WHERE market = ?",
                     (first or fallback, market))
     con.commit()
@@ -1435,8 +1435,7 @@ def api_positions_pnl():
     started_map = {}
     try:
         con = sqlite3.connect(DB_PATH)
-        started_map = {r[0]: r[1] for r in con.execute(
-            "SELECT market, started_at FROM balances").fetchall()}
+        started_map = {m: "2026-12-13 00:00:00" for m in ("CRYPTO", "FUTURES", "BIST")}
         con.close()
     except sqlite3.Error:
         started_map = {}
