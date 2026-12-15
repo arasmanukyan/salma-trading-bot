@@ -414,7 +414,7 @@ class PortfolioManager:
         ps = self.config.get('strategy', {}).get('position_sizing', {})
         return float(ps.get(market, {}).get('max_position_pct', ps.get('max_position_pct', 0.1)))
 
-    def calculate_position_size(self, market: str, price: float) -> float:
+    def calculate_position_size(self, market: str, price: float, strategy_id: int = 1) -> float:
         """Position size for a new entry.
 
         Crypto (SPOT) uses a *compounding* slice: the live market equity
@@ -447,6 +447,21 @@ class PortfolioManager:
             if usable < min_usd:
                 return 0.0
             return round(usable / price, 6)
+
+        if market.upper() == 'BIST':
+            total_value = self.get_market_total_value('BIST')
+            sid = int(strategy_id or 1)
+            # 200.000 TL kasa: %50 Uzun Vade (4 slot x 25k) + %50 Kisa Vade (5 slot x 20k)
+            if sid == 2:
+                pool_budget = total_value * 0.50
+                pool_slots = max(1, int(self.strategy_config(2).get('slots', {}).get('BIST', 4)))
+            else:
+                pool_budget = total_value * 0.50
+                s1 = int(self.strategy_config(1).get('slots', {}).get('BIST', 3))
+                s3 = int(self.strategy_config(3).get('slots', {}).get('BIST', 2))
+                pool_slots = max(1, s1 + s3)
+            target_val = min(pool_budget / pool_slots, cash * 0.98)
+            return int(target_val / price) if target_val > 0 else 0
 
         max_pos = max(1, self.market_max_positions(market))
         total_value = self.get_market_total_value(market)

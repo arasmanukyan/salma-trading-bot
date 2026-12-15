@@ -26,8 +26,8 @@
         "BIMAS.IS"
       ],
       "scan_all": true,
-      "max_positions": 3,
-      "fixed_position_slices": 3,
+      "max_positions": 9,
+      "fixed_position_slices": 9,
       "trading_hours": {
         "start": "10:00",
         "end": "18:00",
@@ -38,7 +38,8 @@
           3,
           4
         ]
-      }
+      },
+      "max_position_pct": 0.25
     },
     "CRYPTO": {
       "enabled": true,
@@ -147,8 +148,8 @@
     "position_sizing": {
       "BIST": {
         "max_position_pct": 0.25,
-        "max_positions": 3,
-        "fixed_position_slices": 3
+        "max_positions": 9,
+        "fixed_position_slices": 9
       },
       "CRYPTO": {
         "max_position_pct": 0.25,
@@ -169,7 +170,7 @@
         "confirm_timeframe": "5m",
         "min_score": 65,
         "slots": {
-          "BIST": 1,
+          "BIST": 3,
           "CRYPTO": 2,
           "FUTURES": 1
         }
@@ -181,7 +182,7 @@
         "min_score": 60,
         "green_days": 3,
         "slots": {
-          "BIST": 1,
+          "BIST": 4,
           "CRYPTO": 1
         }
       },
@@ -194,7 +195,7 @@
         "ibs_exit": 0.75,
         "emergency_stop_pct": 0.08,
         "slots": {
-          "BIST": 1,
+          "BIST": 2,
           "CRYPTO": 1
         }
       },
