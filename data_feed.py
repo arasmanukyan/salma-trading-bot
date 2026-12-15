@@ -505,6 +505,40 @@ class DataFeed:
             pass
         return pd.DataFrame()
 
+    def fetch_for_timeframe(self, market: str, symbol: str, timeframe: str,
+                            limit: int = None) -> pd.DataFrame:
+        """Fetch candles on an arbitrary timeframe for the strategy engine.
+
+        ``DataFeed`` keeps a single active timeframe for the hourly scan, so
+        this swaps it for the duration of one request (under a lock) and then
+        restores it. Signals always use Heikin Ashi downstream; the real OHLC
+        returned here is what execution and stop levels use.
+        """
+        lock = getattr(self, "_tf_lock", None)
+        if lock is None:
+            self._tf_lock = threading.Lock()
+            lock = self._tf_lock
+
+        mkt = str(market or "").upper()
+        tf = str(timeframe or self.timeframe)
+        with lock:
+            prev_tf = self.timeframe
+            prev_lookback = self.lookback_days
+            self.timeframe = tf
+            if mkt == "BIST" and tf == "1d":
+                self.lookback_days = max(prev_lookback, 500)
+            elif mkt == "BIST" and tf in ("5m", "15m"):
+                self.lookback_days = min(prev_lookback, 30)
+            try:
+                if mkt == "BIST":
+                    return self.fetch_bist_data(symbol)
+                if mkt == "FUTURES":
+                    return self._fetch_futures_ohlcv(symbol, limit or 300)
+                return self.fetch_crypto_data(symbol, limit=limit or 300)
+            finally:
+                self.timeframe = prev_tf
+                self.lookback_days = prev_lookback
+
     def fetch_crypto_batch(self, symbols: List[str], limit: int = 250,
                            max_workers: int = 20) -> Dict[str, pd.DataFrame]:
         """Concurrently fetch the most recent `limit` candles for many symbols.

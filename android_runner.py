@@ -458,6 +458,16 @@ class AndroidRunner:
             self.pm.update_position_highest_price(market, pos.symbol, highest)
             pos.highest_price = highest
 
+        strategy_id = int(getattr(pos, "strategy_id", 1) or 1)
+        strategy_name = getattr(pos, "strategy_name", None) or "SALMA-TRF-1H"
+
+        # Gunluk strateji sinyalleri (S2 Salma kirmizi, S3 IBS >= 0.75)
+        try:
+            signal_exit = self.engine._strategy_signal_exit(market, pos.symbol, pos)
+        except Exception as exc:
+            log.debug(f"{pos.symbol}: strateji sinyal cikisi alinamadi: {exc}")
+            signal_exit = ""
+
         res = self.evaluate_position_exit(
             market, entry, qty, price, fee,
             tp_switch_enabled=getattr(pos, "tp_switch_enabled", 0),
@@ -469,7 +479,20 @@ class AndroidRunner:
             leverage=getattr(pos, "leverage", 1) or 1,
             margin_usd=getattr(pos, "margin_usd", 0.0) or 0.0,
             highest_price=highest,
+            take_profit=getattr(pos, "take_profit", 0.0) or 0.0,
+            strategy_id=strategy_id,
+            signal_exit_reason=signal_exit,
         )
+
+        if res.get("profit_alert"):
+            self.engine.send_tg(
+                f"\U0001f3af <b>+%20 K\u00e2r Kilidi [{market}] {pos.symbol}</b>\n"
+                f"Strateji: <b>{strategy_name}</b>\n"
+                f"Fiyat: {price:.8g} | Net K/Z: {res['net_pnl_usd']:+.2f}$ "
+                f"({res['pnl_pct']:+.2f}%)\n"
+                f"\u0130zleyen k\u00e2r kilidi devrede, stop: "
+                f"{float(res.get('breakeven_stop') or 0):.8g}"
+            )
 
         # Ilk kar kilidi veya trailing stop yukari tasima
         if res.get("lock_breakeven"):
@@ -478,10 +501,15 @@ class AndroidRunner:
             pos.breakeven_locked = 1
             pos.stop_loss = be_stop
             log.info(f"[{market}] {pos.symbol} KAR KILIDI aktif -> stop {be_stop:.8g}")
+            trail_gap = (float(self.risk_rules.get("crypto_trail_gap", 0.0045)) * 100.0
+                         if market == "CRYPTO" else 0.0)
+            follow = (f"Zirveden %{trail_gap:.2f} izleyen stop devrede."
+                      if trail_gap > 0 else "Breakeven / kilitli stop devrede.")
             self.engine.send_tg(
                 f"\U0001f6e1\ufe0f <b>K\u00e2r Kilidi Aktif [{market}] {pos.symbol}</b>\n"
+                f"Strateji: <b>{strategy_name}</b>\n"
                 f"Fiyat: {price:.8g}\nKilitli Stop: {be_stop:.8g}\n"
-                f"Zirveden %0.30 izleyen stop devrede."
+                f"{follow}"
             )
         elif res.get("stop_updated") and res.get("breakeven_stop"):
             be_stop = res["breakeven_stop"]
@@ -505,6 +533,7 @@ class AndroidRunner:
         # Tek bildirim: PortfolioManager'in genel mesaji notify=False ile
         # kapatildi, asagidaki detayli mesaj tek basina gonderilir.
         self.engine.send_tg(
+            f"🏷️ <b>{getattr(pos, 'strategy_name', 'SALMA-TRF-1H')}</b>\n"
             f"🔴 <b>SATIŞ [{market}] {pos.symbol}</b>\n"
             f"Fiyat: {price:.8g}\n"
             f"Sebep: {trade.exit_reason or res['reason']}\n"
@@ -557,6 +586,8 @@ class AndroidRunner:
                 leverage=getattr(pos, "leverage", 1) or 1,
                 margin_usd=getattr(pos, "margin_usd", 0.0) or 0.0,
                 highest_price=float(getattr(pos, "highest_price", 0) or entry),
+                take_profit=float(getattr(pos, "take_profit", 0) or 0),
+                strategy_id=int(getattr(pos, "strategy_id", 1) or 1),
             )
             if market == "FUTURES":
                 direction = str(getattr(pos, "side", "LONG") or "LONG").upper()
@@ -764,7 +795,8 @@ class AndroidRunner:
             f"Yeni alım taraması: her saat :{SCAN_MINUTE:02d}\n"
             f"SPOT SL -%{self.spot_sl_pct:.2f} | FUTURES SL -%{self.fut_sl_pct:.2f} "
             f"(3x -%{self.fut_sl_pct * 3:.2f}) | BIST SL -%{self.bist_sl_pct:.2f}\n"
-            f"Min sinyal skoru: {self.min_signal_score}/100"
+            f"Min sinyal skoru: {self.min_signal_score}/100\n"
+            "Stratejiler: SALMA-TRF-1H | SALMA-TRF-1D | IBS-1D | SALMA-PO3-4H"
         )
         log.info("7/24 dongu basladi.")
         next_scan_hint = None

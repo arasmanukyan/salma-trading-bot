@@ -5,6 +5,7 @@ from bot import TradingBot
 from indicators import calculate_all_indicators
 from formatting import fmt_price
 from exit_rules import evaluate_position_exit, detect_stop_slippage
+import strategies
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(message)s")
 log = logging.getLogger("LIVE_BOT")
@@ -215,11 +216,35 @@ class LiveEngine:
 
         return min(score, 100)
 
-    def passes_score(self, score) -> bool:
-        """Single gate for the minimum entry score (config min_signal_score)."""
+    def passes_score(self, score, strategy_id: int = 1) -> bool:
+        """Single gate for the minimum entry score of one strategy."""
         try:
-            return float(score or 0) >= float(self.min_signal_score)
+            conf = strategies.strategy_config(self.cfg, strategy_id)
+            min_score = conf.get("min_score", self.min_signal_score)
+            return float(score or 0) >= float(min_score)
         except (TypeError, ValueError):
+            return False
+
+    def strategy_slots_left(self, strategy_id: int, market: str) -> int:
+        return self.bot.portfolio.strategy_capacity(strategy_id, market)
+
+    def _confirm_entry_tf(self, market: str, symbol: str, direction: str,
+                          strategy_id: int = 1) -> bool:
+        """Lower-timeframe HA Salma + TRF confirmation for strategy 1."""
+        conf = strategies.strategy_config(self.cfg, strategy_id)
+        tf = conf.get("confirm_timeframe")
+        if not tf:
+            return True
+        try:
+            df = self.bot.data_feed.fetch_for_timeframe(market, symbol, tf, limit=300)
+            if df is None or len(df) < 3:
+                log.debug(f"{symbol}: {tf} onay verisi yok, giris yok")
+                return False
+            df = calculate_all_indicators(df.iloc[:-1], self.bot.salma_params,
+                                          self.bot.trf_params)
+            return strategies.confirm_alignment(df, direction)
+        except Exception as exc:
+            log.debug(f"{symbol}: {tf} onay hatasi: {exc}")
             return False
 
     def check_entry_signal(self, latest, prev, df) -> tuple:
@@ -336,16 +361,18 @@ class LiveEngine:
         ts_mult = self.ts_cfg.get("atr_multiplier", 1.5)
         return highest_price - (atr * ts_mult)
 
-    def evaluate_exit(self, market: str, pos, current_price: float, latest) -> tuple:
+    def evaluate_exit(self, market: str, pos, current_price: float, latest,
+                      signal_exit_reason: str = "") -> tuple:
         """Profit-protection exits shared with the dashboard 15s loop.
 
-        Order: Kâr Yakala switch -> take profit -> breakeven lock ->
-        breakeven stop -> stop loss -> signal exit (only if not locked).
+        Order: Kâr Yakala switch -> strategy levels/target -> breakeven lock ->
+        breakeven stop -> stop loss -> strategy signal exit.
         Returns (exit_triggered: bool, reason: str).
         """
         pm = self.bot.portfolio
         qty = float(pos.quantity)
         entry = float(pos.entry_price)
+        strategy_id = int(getattr(pos, "strategy_id", 1) or 1)
         exit_fee = pm.calculate_commission(market, current_price * qty)
 
         # Persist the highest price seen for trailing/statistics.
@@ -365,15 +392,26 @@ class LiveEngine:
             leverage=getattr(pos, "leverage", 1) or 1,
             margin_usd=getattr(pos, "margin_usd", 0.0) or 0.0,
             highest_price=highest,
+            take_profit=getattr(pos, "take_profit", 0.0) or 0.0,
+            strategy_id=strategy_id,
+            signal_exit_reason=signal_exit_reason,
         )
 
-        # Persist a fresh breakeven lock before anything else.
+        # Persist a fresh breakeven / trailing lock before anything else.
         if res["lock_breakeven"]:
             be_stop = res["breakeven_stop"]
             pm.update_position_breakeven(market, pos.symbol, 1, be_stop)
             pos.breakeven_locked = 1
             pos.stop_loss = be_stop
             log.info(f"[{market}] {pos.symbol} breakeven kilitlendi: stop={be_stop:.8g}")
+        if res.get("profit_alert"):
+            self.send_tg(
+                f"🎯 <b>+%20 Kâr Kilidi [{market}] {pos.symbol}</b>\n"
+                f"Strateji: {getattr(pos, 'strategy_name', 'SALMA-TRF-1D')}\n"
+                f"Fiyat: {fmt_price(current_price)} | Net K/Z: "
+                f"{res['net_pnl_usd']:+.2f}$ ({res['pnl_pct']:+.2f}%)\n"
+                f"İzleyen kâr kilidi devrede, stop: {fmt_price(res['breakeven_stop'] or 0)}"
+            )
 
         net = res["net_pnl_usd"]
         pct = res["pnl_pct"]
@@ -414,6 +452,201 @@ class LiveEngine:
                                                 exit_reason=reason, notify=False)
         return trade, extra
 
+    def _daily_indicators(self, market: str, symbol: str):
+        """Closed daily HA candles with indicators (or None).
+
+        Cached for 10 minutes: the 15s dashboard/Android exit loop would
+        otherwise re-download a daily candle series for every open position
+        every few seconds. Daily signals only change at the daily close.
+        """
+        import time as _time
+        cache = getattr(self, "_daily_cache", None)
+        if cache is None:
+            cache = self._daily_cache = {}
+        key = (market, symbol)
+        hit = cache.get(key)
+        now = _time.time()
+        if hit and (now - hit[0]) < 600:
+            return hit[1]
+        try:
+            df = self.bot.data_feed.fetch_for_timeframe(market, symbol, "1d", limit=500)
+            if df is None or len(df) < 60:
+                cache[key] = (now, None)
+                return None
+            df = df.iloc[:-1]  # only closed daily candles
+            out = calculate_all_indicators(df, self.bot.salma_params, self.bot.trf_params)
+            cache[key] = (now, out)
+            return out
+        except Exception as exc:
+            log.debug(f"{symbol}: gunluk veri hatasi: {exc}")
+            cache[key] = (now, None)
+            return None
+
+    def _strategy_signal_exit(self, market: str, symbol: str, pos) -> str:
+        """Daily signal exit for strategies 2 and 3 (empty = keep position)."""
+        sid = int(getattr(pos, "strategy_id", 1) or 1)
+        if sid not in (2, 3):
+            return ""
+        df = self._daily_indicators(market, symbol)
+        if df is None or len(df) < 3:
+            return ""
+        conf = strategies.strategy_config(self.cfg, sid)
+        if sid == 2:
+            action, reason = strategies.swing_exit(df)
+            if action in ("ALERT", "HOLD") and not int(getattr(pos, "strategy_alerted", 0) or 0):
+                self.send_tg(
+                    f"⚠️ <b>Günlük Salma Kırmızı [{market}] {symbol}</b>\n"
+                    f"Strateji: <b>{getattr(pos, 'strategy_name', 'SALMA-TRF-1D')}</b>\n"
+                    f"Trend güçlü ({reason}) → pozisyon korunuyor."
+                )
+                self.bot.portfolio.update_position_alerted(market, symbol, 1)
+                pos.strategy_alerted = 1
+            if action == "SELL":
+                return "SWING_TREND_EXIT"
+            return ""
+        if strategies.ibs_exit(df, conf.get("ibs_exit", 0.75)):
+            return "IBS_EXIT"
+        return ""
+
+    def scan_daily_strategies(self, cry_syms, bist_syms=None):
+        """Strategies 2 (SALMA-TRF-1D) and 3 (IBS-1D): BIST + spot crypto."""
+        pm = self.bot.portfolio
+        bist_list = list(bist_syms or [])
+        if not bist_list:
+            bist_list = list(self.markets_cfg.get("BIST", {}).get("symbols", []) or [])
+        bist_list = bist_list[:40]
+        universes = [("CRYPTO", list(cry_syms or [])[:15])]
+        if self.is_market_open("BIST") and bist_list:
+            universes.append(("BIST", bist_list))
+
+        for market, syms in universes:
+            for symbol in syms:
+                df = self._daily_indicators(market, symbol)
+                if df is None or len(df) < 60:
+                    continue
+                latest = df.iloc[-1]
+                prev = df.iloc[-2]
+                price = float(latest.get("close", 0) or 0)
+                if price <= 0 or pm.has_position(market, symbol):
+                    continue
+                score = self.calculate_signal_score(latest, prev, df)
+                for sid in (2, 3):
+                    conf = strategies.strategy_config(self.cfg, sid)
+                    if not conf.get("enabled", True) or market not in (conf.get("slots") or {}):
+                        continue
+                    if self.strategy_slots_left(sid, market) <= 0:
+                        continue
+                    if sid == 2:
+                        sig = strategies.signal_swing_1d(df, int(conf.get("green_days", 3)))
+                    else:
+                        sig = strategies.signal_ibs_1d(df, float(conf.get("ibs_entry", 0.10)))
+                    if not sig or (market == "CRYPTO" and sig["direction"] != "LONG"):
+                        continue
+                    if not self.passes_score(score, sid):
+                        continue
+                    qty = pm.calculate_position_size(market, price)
+                    if qty <= 0:
+                        continue
+                    ok, reason = pm.can_open_position(market, symbol, price, qty,
+                                                      strategy_id=sid)
+                    if not ok:
+                        log.debug(f"{symbol} [S{sid}] acilamaz: {reason}")
+                        continue
+                    self.candidates.append({
+                        "market": market, "symbol": symbol, "price": price,
+                        "qty": qty, "score": score, "signal_type": sig["signal_type"],
+                        "rsi": latest.get("rsi", 0), "rvol": latest.get("rvol", 0),
+                        "trend_age": latest.get("trend_age", 0),
+                        "atr": float(latest.get("atr", 0) or 0),
+                        "direction": "LONG", "strategy_id": sid,
+                        "strategy_name": conf.get("name"),
+                    })
+                    log.info(f"[S{sid} {conf.get('name')}] {market} {symbol} sinyal: "
+                             f"{sig['signal_type']} skor={score}")
+                    break  # one strategy per symbol per scan
+
+    def scan_po3(self, cry_syms):
+        """Strategy 4 (SALMA-PO3-4H): 4H direction + 15m liquidity sweep."""
+        pm = self.bot.portfolio
+        conf = strategies.strategy_config(self.cfg, 4)
+        if not conf.get("enabled", True):
+            return
+        universes = []
+        try:
+            fut_syms = self.bot.data_feed.fetch_futures_symbols(top_n=12)
+            if fut_syms:
+                universes.append(("FUTURES", fut_syms))
+        except Exception as exc:
+            log.debug(f"PO3 futures evreni alinamadi: {exc}")
+        universes.append(("CRYPTO", list(cry_syms or [])[:8]))
+
+        tf_dir = conf.get("timeframe", "4h")
+        tf_entry = conf.get("entry_timeframe", "15m")
+        for market, syms in universes:
+            if market not in (conf.get("slots") or {}):
+                continue
+            if self.strategy_slots_left(4, market) <= 0:
+                continue
+            for symbol in syms:
+                try:
+                    if pm.has_position(market, symbol):
+                        continue
+                    df4 = self.bot.data_feed.fetch_for_timeframe(market, symbol, tf_dir, limit=300)
+                    df15 = self.bot.data_feed.fetch_for_timeframe(market, symbol, tf_entry, limit=200)
+                    if df4 is None or len(df4) < 10 or df15 is None or len(df15) < 20:
+                        continue
+                    ind4 = calculate_all_indicators(df4.iloc[:-1], self.bot.salma_params,
+                                                    self.bot.trf_params)
+                    ind15 = calculate_all_indicators(df15.iloc[:-1], self.bot.salma_params,
+                                                     self.bot.trf_params)
+                    sig = strategies.signal_po3_4h(
+                        ind4, ind15, float(conf.get("rr", 2.5)),
+                        int(conf.get("sweep_lookback", 12)),
+                        float(conf.get("sweep_buffer_pct", 0.001)))
+                    if not sig:
+                        continue
+                    if market == "CRYPTO" and sig["direction"] != "LONG":
+                        continue
+                    price = float(sig["entry"])
+                    score = self.calculate_signal_score(ind4.iloc[-1], ind4.iloc[-2], ind4)
+                    if not self.passes_score(score, 4):
+                        continue
+                    row = {
+                        "market": market, "symbol": symbol, "price": price,
+                        "score": score, "signal_type": sig["signal_type"],
+                        "rsi": ind15.iloc[-1].get("rsi", 0),
+                        "rvol": ind15.iloc[-1].get("rvol", 0),
+                        "trend_age": ind4.iloc[-1].get("trend_age", 0),
+                        "atr": float(ind4.iloc[-1].get("atr", 0) or 0),
+                        "direction": sig["direction"], "strategy_id": 4,
+                        "strategy_name": conf.get("name"),
+                        "stop_loss": sig["stop"], "take_profit": sig["take_profit"],
+                    }
+                    if market == "FUTURES":
+                        setup = pm.select_futures_setup(price, score, row["atr"])
+                        if not setup:
+                            continue
+                        row.update({"qty": setup["quantity"],
+                                    "leverage": setup["leverage"],
+                                    "margin_usd": setup["margin_usd"]})
+                    else:
+                        qty = pm.calculate_position_size(market, price)
+                        if qty <= 0:
+                            continue
+                        ok, reason = pm.can_open_position(market, symbol, price, qty,
+                                                          strategy_id=4)
+                        if not ok:
+                            log.debug(f"{symbol} [S4] acilamaz: {reason}")
+                            continue
+                        row.update({"qty": qty, "leverage": 1, "margin_usd": 0.0})
+                    self.candidates.append(row)
+                    log.info(f"[S4 {conf.get('name')}] {market} {symbol} "
+                             f"{sig['signal_type']} skor={score} SL={sig['stop']:.8g} "
+                             f"TP={sig['take_profit']:.8g}")
+                except Exception as exc:
+                    log.debug(f"{symbol}: PO3 tarama hatasi: {exc}")
+                    continue
+
     def check_stop_loss_and_signals(self, market: str, symbol: str, df: pd.DataFrame):
         pm = self.bot.portfolio
         # Exclude the still-forming (unclosed) last candle; use only closed bars.
@@ -450,12 +683,15 @@ class LiveEngine:
         # --- MANAGE EXISTING POSITION ---
         if pm.has_position(market, symbol):
             pos = pm.get_position(market, symbol)
-            exit_triggered, exit_reason = self.evaluate_exit(market, pos, current_price, latest)
+            signal_exit = self._strategy_signal_exit(market, symbol, pos)
+            exit_triggered, exit_reason = self.evaluate_exit(
+                market, pos, current_price, latest, signal_exit_reason=signal_exit)
             if exit_triggered:
                 trade, gap_note = self._exit_with_gap_check(
                     market, pos, current_price, exit_reason)
                 if trade:
                     self.send_tg(
+                        f"🏷️ <b>{getattr(pos, 'strategy_name', 'SALMA-TRF-1H')}</b>\n"
                         f"🔴 <b>SATIŞ [{market}] {symbol}</b>\n"
                         f"Fiyat: {fmt_price(current_price)}\n"
                         f"Sebep: {trade.exit_reason or exit_reason}\n"
@@ -464,7 +700,7 @@ class LiveEngine:
                     )
             return
 
-        # --- CHECK NEW ENTRY ---
+        # --- CHECK NEW ENTRY (strategy 1: 1H + 5m confirmation) ---
         if market.upper() == "FUTURES":
             sig = self.check_futures_signal(latest, prev, df)
             if not sig:
@@ -472,9 +708,14 @@ class LiveEngine:
             side, fscore = sig
             self.entry_signal_syms.add(symbol)
             self.watch_rows[-1]["side"] = side
-            if not self.passes_score(fscore):
-                log.debug(f"{symbol}: skor {fscore}/100 < esik {self.min_signal_score}, "
-                          "futures giris yok")
+            if not self.passes_score(fscore, 1):
+                log.debug(f"{symbol}: skor {fscore}/100 < esik, futures giris yok")
+                return
+            if self.strategy_slots_left(1, "FUTURES") <= 0:
+                log.debug(f"{symbol}: strateji 1 FUTURES slotu dolu, giris yok")
+                return
+            if not self._confirm_entry_tf("FUTURES", symbol, side, 1):
+                log.debug(f"{symbol}: 5m HA Salma+TRF hizalanmadi, futures giris yok")
                 return
             open_cnt = len(pm.get_open_positions("FUTURES"))
             max_pos = self.markets_cfg.get("FUTURES", {}).get("max_positions", 2)
@@ -497,6 +738,8 @@ class LiveEngine:
                 "direction": side,
                 "leverage": setup["leverage"],
                 "margin_usd": setup["margin_usd"],
+                "strategy_id": 1,
+                "strategy_name": strategies.strategy_name(self.cfg, 1),
             })
             return
 
@@ -505,16 +748,21 @@ class LiveEngine:
             return
 
         # Evaluate the 3-rule entry signal. The raw signal is recorded for the
-        # radar, but a live order additionally needs score >= min_signal_score.
+        # radar, but a live order additionally needs score >= min_signal_score
+        # and 5m HA Salma+TRF alignment (strategy 1).
         signal_triggered, signal_type = self.check_entry_signal(latest, prev, df)
         if not signal_triggered:
             return
         self.entry_signal_syms.add(symbol)
 
-        # Weak/neutral scores never become a live order (threshold from config).
-        if not self.passes_score(score):
-            log.debug(f"{symbol}: skor {score}/100 < esik {self.min_signal_score}, "
-                      f"{market} giris yok")
+        if not self.passes_score(score, 1):
+            log.debug(f"{symbol}: skor {score}/100 < esik, {market} giris yok")
+            return
+        if self.strategy_slots_left(1, market) <= 0:
+            log.debug(f"{symbol}: strateji 1 {market} slotu dolu, giris yok")
+            return
+        if not self._confirm_entry_tf(market, symbol, "LONG", 1):
+            log.debug(f"{symbol}: 5m HA Salma+TRF hizalanmadi, {market} giris yok")
             return
 
         # Position slots / affordability only affect execution, not radar detection
@@ -527,7 +775,8 @@ class LiveEngine:
         if qty <= 0:
             return
 
-        can_trade, reason = pm.can_open_position(market, symbol, current_price, qty)
+        can_trade, reason = pm.can_open_position(market, symbol, current_price, qty,
+                                                 strategy_id=1)
         if not can_trade:
             log.debug(f"Cannot buy {symbol}: {reason}")
             return
@@ -542,7 +791,9 @@ class LiveEngine:
             "rsi": latest.get("rsi", 0),
             "rvol": latest.get("rvol", 0),
             "trend_age": latest.get("trend_age", 0),
-            "atr": atr
+            "atr": atr,
+            "strategy_id": 1,
+            "strategy_name": strategies.strategy_name(self.cfg, 1),
         })
 
     def save_radar(self, rows):
@@ -563,6 +814,8 @@ class LiveEngine:
         # 1. CRYPTO (7/24) — Binance Spot evreni (hacme göre en likit 100 parite)
         pm = self.bot.portfolio
         scanned = set()
+        cry_syms = []
+        bist_syms = []
         try:
             cry_syms = self.bot.data_feed.fetch_binance_usdt_symbols(min_vol_usdt=0, top_n=45)
             log.info(f"Binance Spot taranacak parite sayisi (top 45 by volume): {len(cry_syms)}")
@@ -636,6 +889,16 @@ class LiveEngine:
         else:
             log.info("BIST: Hafta sonu - tarama atlandı (sadece Kripto 7/24)")
 
+        # 3. Multi-strategy passes: daily swing / IBS (2,3) and PO3 (4).
+        try:
+            self.scan_daily_strategies(cry_syms, bist_syms)
+        except Exception as e:
+            log.error(f"Gunluk strateji tarama hatasi: {e}")
+        try:
+            self.scan_po3(cry_syms)
+        except Exception as e:
+            log.error(f"PO3 strateji tarama hatasi: {e}")
+
         # Rank candidates by score and execute top ones
         self.candidates.sort(key=lambda x: x["score"], reverse=True)
 
@@ -644,47 +907,64 @@ class LiveEngine:
         for c in self.candidates[:10]:
             log.info(f"  {c['symbol']}: Skor={c['score']} | Tip={c['signal_type']} | RSI={c['rsi']:.1f} | RVOL={c['rvol']:.2f} | TrendYaş={c['trend_age']} | ATR={c['atr']:.4f}")
 
-        # Execute buys for top candidates up to available slots per market.
-        # The score threshold is re-checked here as a final guard, so a weak
-        # candidate can never reach the broker even if added elsewhere.
+        # Execute buys up to per-market / per-strategy slots. The strategy score
+        # threshold and slot quota are re-checked here as a final guard.
         for market in ["CRYPTO", "FUTURES", "BIST"]:
-            market_candidates = [
-                c for c in self.candidates
-                if c["market"] == market and self.passes_score(c.get("score"))
-            ]
             open_cnt = len(self.bot.portfolio.get_open_positions(market))
             max_pos = self.markets_cfg.get(market, {}).get("max_positions", 3)
-            available_slots = max_pos - open_cnt
-
-            for c in market_candidates[:available_slots]:
+            available_slots = max(0, max_pos - open_cnt)
+            if available_slots <= 0:
+                continue
+            filled = 0
+            for c in self.candidates:
+                if c["market"] != market:
+                    continue
+                sid = int(c.get("strategy_id", 1) or 1)
+                sname = c.get("strategy_name") or strategies.strategy_name(self.cfg, sid)
+                if not self.passes_score(c.get("score"), sid):
+                    continue
+                if self.strategy_slots_left(sid, market) <= 0:
+                    continue
                 if market == "FUTURES":
                     trade = self.bot.portfolio.execute_futures_open(
                         c["symbol"], c["price"], c["qty"],
                         c["direction"], c["leverage"], c["margin_usd"],
                         notify=False,   # this runner sends the single message below
+                        strategy_id=sid, strategy_name=sname,
+                        stop_loss=c.get("stop_loss"),
+                        take_profit=c.get("take_profit"),
                     )
                 else:
                     trade = self.bot.portfolio.execute_buy(
                         market, c["symbol"], c["price"], c["qty"],
+                        stop_loss=c.get("stop_loss"),
+                        take_profit=c.get("take_profit"),
                         notify=False,   # this runner sends the single message below
+                        strategy_id=sid, strategy_name=sname,
                     )
-                if trade:
-                    if market == "FUTURES":
-                        self.send_tg(
-                            f"🟢 <b>FUTURES {c['direction']} [{c['symbol']}]</b>\n"
-                            f"Fiyat: {fmt_price(c['price'])} | Adet: {c['qty']}\n"
-                            f"Teminat: {c['margin_usd']:.2f} $ | Kaldıraç: {c['leverage']}x\n"
-                            f"Sinyal: {c['signal_type']} | Skor: {c['score']}/100\n"
-                            f"Kalan Kasa: {self.bot.portfolio.get_balance(market):,.2f}"
-                        )
-                    else:
-                        self.send_tg(
-                            f"🟢 <b>ALIM [{market}] {c['symbol']}</b>\n"
-                            f"Fiyat: {fmt_price(c['price'])} | Adet: {c['qty']}\n"
-                            f"Sinyal: {c['signal_type']} | Skor: {c['score']}/100\n"
-                            f"RSI: {c['rsi']:.1f} | RVOL: {c['rvol']:.2f} | TrendYaş: {c['trend_age']}\n"
-                            f"Kalan Kasa: {self.bot.portfolio.get_balance(market):,.2f}"
-                        )
+                if not trade:
+                    continue
+                filled += 1
+                if market == "FUTURES":
+                    self.send_tg(
+                        f"🏷️ <b>{sname}</b>\n"
+                        f"🟢 <b>FUTURES {c['direction']} [{c['symbol']}]</b>\n"
+                        f"Fiyat: {fmt_price(c['price'])} | Adet: {c['qty']}\n"
+                        f"Teminat: {c['margin_usd']:.2f} $ | Kaldıraç: {c['leverage']}x\n"
+                        f"Sinyal: {c['signal_type']} | Skor: {c['score']}/100\n"
+                        f"Kalan Kasa: {self.bot.portfolio.get_balance(market):,.2f}"
+                    )
+                else:
+                    self.send_tg(
+                        f"🏷️ <b>{sname}</b>\n"
+                        f"🟢 <b>ALIM [{market}] {c['symbol']}</b>\n"
+                        f"Fiyat: {fmt_price(c['price'])} | Adet: {c['qty']}\n"
+                        f"Sinyal: {c['signal_type']} | Skor: {c['score']}/100\n"
+                        f"RSI: {c['rsi']:.1f} | RVOL: {c['rvol']:.2f} | TrendYaş: {c['trend_age']}\n"
+                        f"Kalan Kasa: {self.bot.portfolio.get_balance(market):,.2f}"
+                    )
+                if filled >= available_slots:
+                    break
 
         # --- Build the radar: save BIST and CRYPTO candidates separately ---
         # Guarantee: the top 10 highest-scoring CRYPTO pairs are always written.
@@ -770,12 +1050,16 @@ class LiveEngine:
                 df = calculate_all_indicators(df, self.bot.salma_params, self.bot.trf_params)
                 latest = df.iloc[-1]
                 current_price = float(latest["close"])
-                exit_triggered, exit_reason = self.evaluate_exit(market, pos, current_price, latest)
+                signal_exit = self._strategy_signal_exit(market, pos.symbol, pos)
+                exit_triggered, exit_reason = self.evaluate_exit(
+                    market, pos, current_price, latest,
+                    signal_exit_reason=signal_exit)
                 if exit_triggered:
                     trade, gap_note = self._exit_with_gap_check(
                         market, pos, current_price, exit_reason)
                     if trade:
                         self.send_tg(
+                            f"🏷️ <b>{getattr(pos, 'strategy_name', 'SALMA-TRF-1H')}</b>\n"
                             f"🔴 <b>SATIŞ [{market}] {pos.symbol}</b>\n"
                             f"Fiyat: {fmt_price(current_price)}\n"
                             f"Sebep: {trade.exit_reason or exit_reason}\n"

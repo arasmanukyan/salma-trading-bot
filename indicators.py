@@ -297,6 +297,40 @@ def calculate_salma_proximity(close: pd.Series, salma_line: pd.Series) -> pd.Ser
     return proximity
 
 
+def heikin_ashi(df: pd.DataFrame) -> pd.DataFrame:
+    """TradingView-compatible Heikin Ashi candles.
+
+    ha_close = (O + H + L + C) / 4
+    ha_open  = (prev_ha_open + prev_ha_close) / 2   (first bar: (O + C) / 2)
+    ha_high  = max(high, ha_open, ha_close)
+    ha_low   = min(low,  ha_open, ha_close)
+
+    The real OHLC columns are left untouched: signals/indicators use these HA
+    columns, while execution prices and stop levels keep using real OHLC.
+    """
+    o = df['open'].to_numpy(dtype=float)
+    h = df['high'].to_numpy(dtype=float)
+    l = df['low'].to_numpy(dtype=float)
+    c = df['close'].to_numpy(dtype=float)
+    n = len(c)
+
+    ha_close = (o + h + l + c) / 4.0
+    ha_open = np.empty(n, dtype=float)
+    if n:
+        ha_open[0] = (o[0] + c[0]) / 2.0
+    for i in range(1, n):
+        ha_open[i] = (ha_open[i - 1] + ha_close[i - 1]) / 2.0
+    ha_high = np.maximum(h, np.maximum(ha_open, ha_close))
+    ha_low = np.minimum(l, np.minimum(ha_open, ha_close))
+
+    return pd.DataFrame({
+        'ha_open': ha_open,
+        'ha_high': ha_high,
+        'ha_low': ha_low,
+        'ha_close': ha_close,
+    }, index=df.index)
+
+
 def calculate_all_indicators(
     df: pd.DataFrame,
     salma_params: dict = None,
@@ -305,8 +339,12 @@ def calculate_all_indicators(
     """
     Calculate all indicators and add them to the DataFrame.
 
+    Per the multi-strategy architecture, every signal/indicator/trend value is
+    computed on Heikin Ashi candles (``ha_open/high/low/close``). Real OHLC is
+    preserved for execution prices, liquidity levels and stop triggers.
+
     Parameters:
-    - df: DataFrame with OHLCV data (must have 'close', 'high', 'low', 'volume' columns)
+    - df: DataFrame with OHLCV data (must have 'open','high','low','close','volume')
     - salma_params: Dict with SALMA parameters
     - trf_params: Dict with Twin Range Filter parameters
 
@@ -319,9 +357,23 @@ def calculate_all_indicators(
     if trf_params is None:
         trf_params = {'fast_period': 12, 'fast_range': 1.0, 'slow_period': 4, 'slow_range': 2.0}
 
-    close = df['close']
-    high = df['high']
-    low = df['low']
+    # Heikin Ashi source (all indicator math below runs on these series).
+    ha = heikin_ashi(df)
+    df['ha_open'] = ha['ha_open']
+    df['ha_high'] = ha['ha_high']
+    df['ha_low'] = ha['ha_low']
+    df['ha_close'] = ha['ha_close']
+    df['ha_green'] = (df['ha_close'] >= df['ha_open']).astype(int)
+    df['ha_green_age'] = _run_length(df['ha_green'] == 1)
+
+    # IBS on the Heikin Ashi range (strategy [IBS-1D]).
+    rng = (df['ha_high'] - df['ha_low']).replace(0, np.nan)
+    df['ha_ibs'] = ((df['ha_close'] - df['ha_low']) / rng).clip(lower=0.0, upper=1.0)
+    df['ha_ibs'] = df['ha_ibs'].fillna(0.5)
+
+    close = df['ha_close']
+    high = df['ha_high']
+    low = df['ha_low']
     volume = df['volume']
 
     # SALMA v3.0

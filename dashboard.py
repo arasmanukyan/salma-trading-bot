@@ -118,6 +118,7 @@ h2{font-size:clamp(15px,2vw,20px)}
 .badge-sell{background:rgba(248,81,73,.15);color:#f85149;border:1px solid rgba(248,81,73,.4)}
 .badge-spot{background:rgba(88,166,255,.15);color:#58a6ff;border:1px solid rgba(88,166,255,.45)}
 .badge-bist{background:rgba(163,113,247,.15);color:#a371f7;border:1px solid rgba(163,113,247,.45)}
+.badge-strategy{background:rgba(63,185,80,.12);color:#3fb950;border:1px solid rgba(63,185,80,.4);font-size:11px}
 .badge-fut-long{background:rgba(63,185,80,.18);color:#3fb950;border:1px solid rgba(63,185,80,.55)}
 .badge-fut-short{background:rgba(248,81,73,.18);color:#f85149;border:1px solid rgba(248,81,73,.55)}
 .badge-gap{background:rgba(255,140,0,.18);color:#ff9f40;border:1px solid rgba(255,140,0,.65);margin-left:6px;cursor:help}
@@ -304,7 +305,7 @@ form.inline{margin:0}
 </div>
 <h2>Açık Pozisyonlar</h2>
 <table class="responsive">
-<thead><tr><th>Piyasa</th><th>Sembol</th><th>Miktar</th><th>Giriş Fiyatı</th><th>Güncel Fiyat</th><th>Pozisyon Değeri</th><th>Likidasyon Fiyatı</th><th>Anlık Kâr/Zarar</th><th>Giriş Zamanı</th><th>Hedef Kâr Yakala</th><th>İşlem</th></tr></thead>
+<thead><tr><th>Piyasa</th><th>Sembol</th><th>Strateji</th><th>Miktar</th><th>Giriş Fiyatı</th><th>Güncel Fiyat</th><th>Pozisyon Değeri</th><th>Likidasyon Fiyatı</th><th>Anlık Kâr/Zarar</th><th>Giriş Zamanı</th><th>Hedef Kâr Yakala</th><th>İşlem</th></tr></thead>
 <tbody>
 {% for p in positions %}
 {% set cls = 'pos' if p.pnl_amount >= 0 else 'neg' %}
@@ -312,6 +313,7 @@ form.inline{margin:0}
 <tr>
   <td data-label="Piyasa"><span class="badge {{ p.badge_cls }}">{{ p.badge_text }}</span></td>
   <td data-label="Sembol"><b>{{ p.symbol }}</b></td>
+  <td data-label="Strateji"><span class="badge badge-strategy">{{ p.strategy_name }}</span></td>
   <td data-label="Miktar">{{ "%.4f"|format(p.quantity) }}</td>
   <td data-label="Giriş Fiyatı">{{ p.entry_price|fmt_price }}</td>
   <td data-label="Güncel Fiyat">{{ p.current_price|fmt_price }}</td>
@@ -337,15 +339,38 @@ form.inline{margin:0}
     </form>
   </td>
 </tr>
-{% else %}<tr><td class="td-empty" colspan="11" style="color:#8b949e">Henüz açık pozisyon yok. Tarama devam ediyor...</td></tr>{% endfor %}
+{% else %}<tr><td class="td-empty" colspan="12" style="color:#8b949e">Henüz açık pozisyon yok. Tarama devam ediyor...</td></tr>{% endfor %}
 </tbody>
 </table>
 <h2>İşlem Geçmişi (Alım / Satım)</h2>
 <div class="eq-base" style="margin:-4px 0 10px">Başlangıç: {{ trade_start_fmt }}'den itibaren · {{ total_count }} işlem · Sayfa {{ page }} / {{ total_pages }}</div>
 <div class="tabs" id="tradeTabs">
-  <a class="tab {{ 'active' if side_filter == 'ALL' else '' }}" href="{{ url_for('index', side='ALL', page=1) }}">Tümü<span class="tab-count"> ({{ trade_counts['ALL'] }})</span></a>
-  <a class="tab {{ 'active' if side_filter == 'BUY' else '' }}" href="{{ url_for('index', side='BUY', page=1) }}">Alım<span class="tab-count"> ({{ trade_counts['BUY'] }})</span></a>
-  <a class="tab {{ 'active' if side_filter == 'SELL' else '' }}" href="{{ url_for('index', side='SELL', page=1) }}">Satım<span class="tab-count"> ({{ trade_counts['SELL'] }})</span></a>
+  <a class="tab {{ 'active' if side_filter == 'ALL' else '' }}" href="{{ url_for('index', side='ALL', strat=strat_filter, page=1) }}">Tümü<span class="tab-count"> ({{ trade_counts['ALL'] }})</span></a>
+  <a class="tab {{ 'active' if side_filter == 'BUY' else '' }}" href="{{ url_for('index', side='BUY', strat=strat_filter, page=1) }}">Alım<span class="tab-count"> ({{ trade_counts['BUY'] }})</span></a>
+  <a class="tab {{ 'active' if side_filter == 'SELL' else '' }}" href="{{ url_for('index', side='SELL', strat=strat_filter, page=1) }}">Satım<span class="tab-count"> ({{ trade_counts['SELL'] }})</span></a>
+</div>
+<div class="tabs" id="strategyTabs">
+  <a class="tab {{ 'active' if strat_filter == 'ALL' else '' }}" href="{{ url_for('index', side=side_filter, strat='ALL', page=1) }}">Tüm Stratejiler</a>
+  {% for s in strategy_list %}
+  <a class="tab {{ 'active' if strat_filter == s.id|string else '' }}" href="{{ url_for('index', side=side_filter, strat=s.id, page=1) }}">{{ s.name }}<span class="tab-count"> ({{ s.count }})</span></a>
+  {% endfor %}
+</div>
+<div class="card" style="margin:0 0 14px">
+  <h2 style="margin-top:0">Strateji Bazlı Kâr/Zarar</h2>
+  <table class="responsive">
+  <thead><tr><th>Strateji</th><th>Kapanan İşlem</th><th>Kazanan</th><th>Net K/Z</th><th>Açık Pozisyon</th></tr></thead>
+  <tbody>
+  {% for s in strategy_summary %}
+  <tr>
+    <td data-label="Strateji"><span class="badge badge-strategy">{{ s.name }}</span></td>
+    <td data-label="Kapanan İşlem">{{ s.closed }}</td>
+    <td data-label="Kazanan">{{ s.wins }}</td>
+    <td data-label="Net K/Z" class="{{ 'pos' if s.pnl >= 0 else 'neg' }}">{{ "%+.2f"|format(s.pnl) }}</td>
+    <td data-label="Açık Pozisyon">{{ s.open_count }}</td>
+  </tr>
+  {% endfor %}
+  </tbody>
+  </table>
 </div>
 <table class="responsive" id="tradeTable">
 <thead><tr><th>Piyasa</th><th>Sembol</th><th>İşlem</th><th>Fiyat</th><th>Komisyon</th><th>Kâr/Zarar</th><th>Çıkış Sebebi</th><th>Zaman</th></tr></thead>
@@ -362,7 +387,7 @@ form.inline{margin:0}
       <span class="badge badge-spot">SPOT</span>
     {% endif %}
   </td>
-  <td data-label="Sembol"><b>{{ t.symbol }}</b></td>
+  <td data-label="Sembol"><b>{{ t.symbol }}</b><div class="tp-hint">{{ t.strategy_name or 'SALMA-TRF-1H' }}</div></td>
   <td data-label="İşlem">
     {% if t.side and t.side.upper().startswith('SELL') %}
       <span class="badge badge-sell">SATIŞ (SELL)</span>
@@ -386,13 +411,13 @@ form.inline{margin:0}
 </table>
 {% if total_pages > 1 %}
 <div class="pager">
-  {% if page > 1 %}<a class="pg" href="{{ url_for('index', side=side_filter, page=page-1) }}">‹ Önceki</a>{% else %}<span class="pg disabled">‹ Önceki</span>{% endif %}
+  {% if page > 1 %}<a class="pg" href="{{ url_for('index', side=side_filter, strat=strat_filter, page=page-1) }}">‹ Önceki</a>{% else %}<span class="pg disabled">‹ Önceki</span>{% endif %}
   {% for p in page_numbers %}
     {% if p is none %}<span class="pg dots">…</span>
     {% elif p == page %}<span class="pg active">{{ p }}</span>
-    {% else %}<a class="pg" href="{{ url_for('index', side=side_filter, page=p) }}">{{ p }}</a>{% endif %}
+    {% else %}<a class="pg" href="{{ url_for('index', side=side_filter, strat=strat_filter, page=p) }}">{{ p }}</a>{% endif %}
   {% endfor %}
-  {% if page < total_pages %}<a class="pg" href="{{ url_for('index', side=side_filter, page=page+1) }}">Sonraki ›</a>{% else %}<span class="pg disabled">Sonraki ›</span>{% endif %}
+  {% if page < total_pages %}<a class="pg" href="{{ url_for('index', side=side_filter, strat=strat_filter, page=page+1) }}">Sonraki ›</a>{% else %}<span class="pg disabled">Sonraki ›</span>{% endif %}
 </div>
 {% endif %}
 <h2>Canlı Trend Radarı (ALIM ADAYI: Skor ≥ {{ min_score }} / İZLEMEDE)</h2>
@@ -1038,6 +1063,9 @@ def _build_positions(rows, currencies, cfg=None):
 
         tp_enabled = bool(p["tp_switch_enabled"]) if "tp_switch_enabled" in keys else False
         tp_target = float(p["tp_target_usd"]) if "tp_target_usd" in keys and p["tp_target_usd"] is not None else 2.0
+        strategy_id = int(p["strategy_id"]) if "strategy_id" in keys and p["strategy_id"] else 1
+        strategy_name = (p["strategy_name"] if "strategy_name" in keys and p["strategy_name"]
+                         else "SALMA-TRF-1H")
 
         if is_futures:
             badge_text = f"FUTURES · {str(direction).upper()} {leverage}x"
@@ -1074,6 +1102,8 @@ def _build_positions(rows, currencies, cfg=None):
             "badge_cls": badge_cls,
             "tp_enabled": tp_enabled,
             "tp_target_usd": tp_target,
+            "strategy_id": strategy_id,
+            "strategy_name": strategy_name,
         })
     return result
 
@@ -1090,6 +1120,7 @@ def _send_manual_sell_tg(cfg, trade, price, reason="MANUEL SATIŞ", extra_note="
     currency = {"BIST": "TRY", "CRYPTO": "USDT"}.get(trade.market, "")
     text = (
         f"🔴 <b>{reason}</b>\n"
+        f"🏷️ Strateji: <b>{getattr(trade, 'strategy_name', 'SALMA-TRF-1H')}</b>\n"
         f"📊 <b>Sembol:</b> {trade.symbol}\n"
         f"📦 <b>Miktar:</b> {trade.quantity:.6f}\n"
         f"💵 <b>Fiyat:</b> {fmt_price(price)} {currency}\n"
@@ -1147,12 +1178,26 @@ def _ensure_schema(con):
         "ALTER TABLE trades ADD COLUMN leverage INTEGER DEFAULT 1",
         "ALTER TABLE trades ADD COLUMN margin_usd REAL DEFAULT 0",
         "ALTER TABLE trades ADD COLUMN liquidation_price REAL DEFAULT 0",
+        "ALTER TABLE trades ADD COLUMN strategy_id INTEGER DEFAULT 1",
+        "ALTER TABLE trades ADD COLUMN strategy_name TEXT DEFAULT 'SALMA-TRF-1H'",
+        "ALTER TABLE positions ADD COLUMN strategy_id INTEGER DEFAULT 1",
+        "ALTER TABLE positions ADD COLUMN strategy_name TEXT DEFAULT 'SALMA-TRF-1H'",
+        "ALTER TABLE positions ADD COLUMN strategy_alerted INTEGER DEFAULT 0",
         "ALTER TABLE balances ADD COLUMN started_at TEXT",
     ):
         try:
             con.execute(ddl)
         except sqlite3.OperationalError:
             pass
+    try:
+        con.execute("UPDATE trades SET strategy_id = 1 WHERE strategy_id IS NULL")
+        con.execute("UPDATE trades SET strategy_name = 'SALMA-TRF-1H' "
+                    "WHERE strategy_name IS NULL OR TRIM(strategy_name) = ''")
+        con.execute("UPDATE positions SET strategy_id = 1 WHERE strategy_id IS NULL")
+        con.execute("UPDATE positions SET strategy_name = 'SALMA-TRF-1H' "
+                    "WHERE strategy_name IS NULL OR TRIM(strategy_name) = ''")
+    except sqlite3.OperationalError:
+        pass
     con.commit()
 
 
@@ -1295,6 +1340,10 @@ def index():
     side_filter = (request.args.get("side") or "ALL").upper()
     if side_filter not in ("ALL", "BUY", "SELL"):
         side_filter = "ALL"
+    strat_filter = (request.args.get("strat") or "ALL").strip().upper()
+    valid_strats = ("ALL", "1", "2", "3", "4")
+    if strat_filter not in valid_strats:
+        strat_filter = "ALL"
     try:
         page = int(request.args.get("page", 1))
     except (TypeError, ValueError):
@@ -1308,6 +1357,9 @@ def index():
     if side_filter != "ALL":
         where += " AND side LIKE ?"
         where_args.append(side_filter + "%")
+    if strat_filter != "ALL":
+        where += " AND COALESCE(strategy_id, 1) = ?"
+        where_args.append(int(strat_filter))
 
     total_count = cur.execute(
         f"SELECT COUNT(*) FROM trades WHERE {where}", where_args).fetchone()[0]
@@ -1336,6 +1388,45 @@ def index():
     }
     page_numbers = _page_numbers(page, total_pages)
 
+    # Strategy filter tabs + per-strategy realized PnL summary.
+    from strategies import strategy_config as _strategy_cfg
+    open_by_strat = {}
+    for rp in raw_positions:
+        try:
+            sid = int(rp["strategy_id"] or 1)
+        except (KeyError, IndexError, TypeError, ValueError):
+            sid = 1
+        open_by_strat[sid] = open_by_strat.get(sid, 0) + 1
+    strat_rows = cur.execute(
+        "SELECT COALESCE(strategy_id, 1) AS sid, "
+        "       COALESCE(strategy_name, 'SALMA-TRF-1H') AS sname, "
+        "       SUM(CASE WHEN side LIKE 'SELL%' THEN 1 ELSE 0 END) AS closed, "
+        "       SUM(CASE WHEN side LIKE 'SELL%' AND pnl > 0 THEN 1 ELSE 0 END) AS wins, "
+        "       SUM(CASE WHEN side LIKE 'SELL%' THEN pnl ELSE 0 END) AS pnl "
+        "FROM trades WHERE timestamp >= ? "
+        "GROUP BY COALESCE(strategy_id, 1), COALESCE(strategy_name, 'SALMA-TRF-1H')",
+        [start_iso]).fetchall()
+    by_strat = {}
+    for row in strat_rows:
+        by_strat[int(row["sid"] or 1)] = dict(row)
+    strategy_list = []
+    strategy_summary = []
+    for sid in (1, 2, 3, 4):
+        conf = _strategy_cfg(cfg, sid) if isinstance(cfg, dict) else {}
+        name = conf.get("name") or f"Strateji {sid}"
+        row = by_strat.get(sid, {})
+        count = cur.execute(
+            "SELECT COUNT(*) FROM trades WHERE timestamp >= ? "
+            "AND COALESCE(strategy_id, 1) = ?", [start_iso, sid]).fetchone()[0]
+        strategy_list.append({"id": sid, "name": name, "count": int(count or 0)})
+        strategy_summary.append({
+            "id": sid, "name": row.get("sname") or name,
+            "closed": int(row.get("closed") or 0),
+            "wins": int(row.get("wins") or 0),
+            "pnl": float(row.get("pnl") or 0.0),
+            "open_count": open_by_strat.get(sid, 0),
+        })
+
     radar = cur.execute("SELECT * FROM radar").fetchall()
     con.close()
 
@@ -1356,6 +1447,8 @@ def index():
         positions=positions, trades=trades, radar=radar,
         min_score=min_score,
         side_filter=side_filter, trade_counts=trade_counts,
+        strat_filter=strat_filter, strategy_list=strategy_list,
+        strategy_summary=strategy_summary,
         page=page, total_pages=total_pages, total_count=total_count,
         page_numbers=page_numbers, trade_start_fmt=fmt_dt(start_iso),
     )
@@ -1607,6 +1700,8 @@ def api_auto_sell():
             leverage=leverage,
             margin_usd=margin,
             highest_price=float(getattr(pos, "highest_price", 0) or 0),
+            take_profit=float(getattr(pos, "take_profit", 0) or 0),
+            strategy_id=int(getattr(pos, "strategy_id", 1) or 1),
         )
         net = res["net_pnl_usd"]
         pnl_pct = res["pnl_pct"]

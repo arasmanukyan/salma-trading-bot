@@ -16,6 +16,7 @@ import requests
 import re
 
 from formatting import fmt_price
+from strategies import strategy_config as _strategy_config, strategy_name as _strategy_name
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -65,6 +66,8 @@ class Trade:
     leverage: int = 1
     margin_usd: float = 0.0
     liquidation_price: float = 0.0
+    strategy_id: int = 1
+    strategy_name: str = "SALMA-TRF-1H"
 
 
 @dataclass
@@ -87,6 +90,9 @@ class Position:
     leverage: int = 1
     margin_usd: float = 0.0
     liquidation_price: float = 0.0
+    strategy_id: int = 1
+    strategy_name: str = "SALMA-TRF-1H"
+    strategy_alerted: int = 0
 
 
 class PortfolioManager:
@@ -184,7 +190,9 @@ class PortfolioManager:
                     direction TEXT DEFAULT 'LONG',
                     leverage INTEGER DEFAULT 1,
                     margin_usd REAL DEFAULT 0,
-                    liquidation_price REAL DEFAULT 0
+                    liquidation_price REAL DEFAULT 0,
+                    strategy_id INTEGER DEFAULT 1,
+                    strategy_name TEXT DEFAULT 'SALMA-TRF-1H'
                 )
             ''')
 
@@ -218,6 +226,9 @@ class PortfolioManager:
                     leverage INTEGER DEFAULT 1,
                     margin_usd REAL DEFAULT 0,
                     liquidation_price REAL DEFAULT 0,
+                    strategy_id INTEGER DEFAULT 1,
+                    strategy_name TEXT DEFAULT 'SALMA-TRF-1H',
+                    strategy_alerted INTEGER DEFAULT 0,
                     UNIQUE(market, symbol)
                 )
             ''')
@@ -234,6 +245,9 @@ class PortfolioManager:
                 ('leverage', 'ALTER TABLE positions ADD COLUMN leverage INTEGER DEFAULT 1'),
                 ('margin_usd', 'ALTER TABLE positions ADD COLUMN margin_usd REAL DEFAULT 0'),
                 ('liquidation_price', 'ALTER TABLE positions ADD COLUMN liquidation_price REAL DEFAULT 0'),
+                ('strategy_id', 'ALTER TABLE positions ADD COLUMN strategy_id INTEGER DEFAULT 1'),
+                ('strategy_name', "ALTER TABLE positions ADD COLUMN strategy_name TEXT DEFAULT 'SALMA-TRF-1H'"),
+                ('strategy_alerted', 'ALTER TABLE positions ADD COLUMN strategy_alerted INTEGER DEFAULT 0'),
             ]:
                 if col not in pcols:
                     cursor.execute(ddl)
@@ -248,10 +262,25 @@ class PortfolioManager:
                 ('leverage', 'ALTER TABLE trades ADD COLUMN leverage INTEGER DEFAULT 1'),
                 ('margin_usd', 'ALTER TABLE trades ADD COLUMN margin_usd REAL DEFAULT 0'),
                 ('liquidation_price', 'ALTER TABLE trades ADD COLUMN liquidation_price REAL DEFAULT 0'),
+                ('strategy_id', 'ALTER TABLE trades ADD COLUMN strategy_id INTEGER DEFAULT 1'),
+                ('strategy_name', "ALTER TABLE trades ADD COLUMN strategy_name TEXT DEFAULT 'SALMA-TRF-1H'"),
             ]:
                 if col not in tcols:
                     cursor.execute(ddl)
                     logger.info(f"Migrated database: added {col} column to trades table")
+
+            # Legacy rows created before the multi-strategy build belong to
+            # strategy 1; keep their history and label it instead of dropping.
+            cursor.execute(
+                "UPDATE trades SET strategy_id = 1 WHERE strategy_id IS NULL")
+            cursor.execute(
+                "UPDATE trades SET strategy_name = 'SALMA-TRF-1H' "
+                "WHERE strategy_name IS NULL OR TRIM(strategy_name) = ''")
+            cursor.execute(
+                "UPDATE positions SET strategy_id = 1 WHERE strategy_id IS NULL")
+            cursor.execute(
+                "UPDATE positions SET strategy_name = 'SALMA-TRF-1H' "
+                "WHERE strategy_name IS NULL OR TRIM(strategy_name) = ''")
 
             # Daily stats table
             cursor.execute('''
@@ -438,6 +467,33 @@ class PortfolioManager:
             qty = round(qty, 6)         # 6 decimals for crypto
         return qty
 
+    # ------------------------------------------------------------------
+    # Strategy quotas (multi-strategy architecture)
+    # ------------------------------------------------------------------
+    def strategy_config(self, strategy_id: int) -> dict:
+        return _strategy_config(self.config, strategy_id)
+
+    def strategy_label(self, strategy_id: int) -> str:
+        return _strategy_name(self.config, strategy_id)
+
+    def strategy_open_count(self, strategy_id: int, market: str) -> int:
+        """Open positions of one strategy inside one vault."""
+        with sqlite3.connect(self.db_path) as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) FROM positions WHERE market = ? AND "
+                "COALESCE(strategy_id, 1) = ?",
+                (market, int(strategy_id or 1))).fetchone()
+        return int(row[0] if row else 0)
+
+    def strategy_capacity(self, strategy_id: int, market: str) -> int:
+        """Free slots for a strategy in a market (0 = cannot open here)."""
+        conf = self.strategy_config(strategy_id)
+        slots = conf.get("slots") or {}
+        cap = int(slots.get(market, 0) or 0)
+        if cap <= 0:
+            return 0
+        return max(0, cap - self.strategy_open_count(strategy_id, market))
+
     def symbol_open_elsewhere(self, symbol: str, market: str, direction: str = "LONG"):
         """Find an open position on the same coin in *another* vault.
 
@@ -465,11 +521,19 @@ class PortfolioManager:
                     return (mkt, p.symbol, have)
         return None
 
-    def can_open_position(self, market: str, symbol: str, price: float, quantity: float) -> Tuple[bool, str]:
+    def can_open_position(self, market: str, symbol: str, price: float, quantity: float,
+                          strategy_id: int = None) -> Tuple[bool, str]:
         """Check if we can open a new position (market-scoped limits, rounding tolerance)."""
         # Check if position already exists
         if self.has_position(market, symbol):
             return False, f"Position already exists for {symbol}"
+
+        # Per-strategy slot quota: one strategy must not lock the whole vault.
+        if strategy_id is not None and self.strategy_capacity(strategy_id, market) <= 0:
+            conf = self.strategy_config(strategy_id)
+            cap = int((conf.get("slots") or {}).get(market, 0) or 0)
+            return False, (f"Strategy {conf.get('name', strategy_id)} slot limit "
+                           f"reached for {market} ({cap})")
 
         # Refuse the same coin twice across vaults (spot + futures double bet)
         dup = self.symbol_open_elsewhere(symbol, market)
@@ -517,17 +581,21 @@ class PortfolioManager:
 
     def execute_buy(self, market: str, symbol: str, price: float, quantity: float,
                     stop_loss: float = None, take_profit: float = None,
-                    notify: bool = True) -> Optional[Trade]:
+                    notify: bool = True, strategy_id: int = 1,
+                    strategy_name: str = None) -> Optional[Trade]:
         """Execute a buy order.
 
         ``notify=False`` suppresses PortfolioManager's generic Telegram message
-        so the caller can send its own single, richer notification.
+        so the caller can send its own single, richer notification. Every trade
+        carries its strategy label (strategy_id / strategy_name).
         """
-        can_trade, reason = self.can_open_position(market, symbol, price, quantity)
+        can_trade, reason = self.can_open_position(
+            market, symbol, price, quantity, strategy_id=strategy_id)
         if not can_trade:
             logger.warning(f"Cannot buy {symbol}: {reason}")
             return None
 
+        strategy_name = strategy_name or self.strategy_label(strategy_id)
         cost = price * quantity
         commission = self.calculate_commission(market, cost)
         net_amount = cost + commission
@@ -547,7 +615,9 @@ class PortfolioManager:
             price=price,
             commission=commission,
             net_amount=net_amount,
-            balance_after=self.balances[market]['current_balance']
+            balance_after=self.balances[market]['current_balance'],
+            strategy_id=int(strategy_id or 1),
+            strategy_name=strategy_name,
         )
 
         trade_id = self._save_trade(trade)
@@ -555,7 +625,8 @@ class PortfolioManager:
 
         # Save position (track highest from entry; keep tp/breakeven defaults)
         self._save_position(market, symbol, quantity, price, stop_loss, take_profit,
-                            highest_price=price)
+                            highest_price=price, strategy_id=strategy_id,
+                            strategy_name=strategy_name)
 
         # Send Telegram notification (caller may own the message)
         if notify:
@@ -611,13 +682,19 @@ class PortfolioManager:
 
     def execute_futures_open(self, symbol: str, price: float, quantity: float,
                              direction: str, leverage: int, margin_usd: float,
-                             notify: bool = True) -> Optional[Trade]:
+                             notify: bool = True, strategy_id: int = 1,
+                             strategy_name: str = None,
+                             stop_loss: float = None,
+                             take_profit: float = None) -> Optional[Trade]:
         """Open an isolated USDⓈ-M futures position, locking `margin_usd`."""
         market = "FUTURES"
         direction = str(direction).upper()
         if direction not in ("LONG", "SHORT"):
             return None
         if self.has_position(market, symbol):
+            return None
+        if self.strategy_capacity(strategy_id, market) <= 0:
+            logger.warning(f"Cannot open FUTURES {symbol}: strategy slot limit reached")
             return None
         dup = self.symbol_open_elsewhere(symbol, market, direction)
         if dup:
@@ -633,6 +710,7 @@ class PortfolioManager:
             return None
 
         liq = self.calculate_liquidation_price(price, leverage, direction)
+        strategy_name = strategy_name or self.strategy_label(strategy_id)
         # Only the isolated margin (plus the opening fee) leaves free cash.
         self.balances[market]['current_balance'] -= (margin_usd + open_fee)
         self._save_balance(market)
@@ -654,12 +732,16 @@ class PortfolioManager:
             leverage=int(leverage),
             margin_usd=margin_usd,
             liquidation_price=liq,
+            strategy_id=int(strategy_id or 1),
+            strategy_name=strategy_name,
         )
         trade.id = self._save_trade(trade)
         self._save_position(
             market, symbol, quantity, price,
             highest_price=price, side=direction, leverage=int(leverage),
             margin_usd=margin_usd, liquidation_price=liq,
+            stop_loss=stop_loss, take_profit=take_profit,
+            strategy_id=strategy_id, strategy_name=strategy_name,
         )
         if notify:
             self._send_telegram_notification(trade, pnl=0)
@@ -735,6 +817,8 @@ class PortfolioManager:
             leverage=leverage,
             margin_usd=margin_usd * (quantity / position.quantity if position.quantity else 1.0),
             liquidation_price=liquidation_price,
+            strategy_id=int(getattr(position, "strategy_id", 1) or 1),
+            strategy_name=getattr(position, "strategy_name", None) or "SALMA-TRF-1H",
         )
 
         trade_id = self._save_trade(trade)
@@ -760,31 +844,36 @@ class PortfolioManager:
             cursor.execute('''
                 INSERT INTO trades (timestamp, market, symbol, side, quantity, price,
                                   commission, net_amount, balance_after, pnl, pnl_pct,
-                                  exit_reason, fee, direction, leverage, margin_usd, liquidation_price)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                  exit_reason, fee, direction, leverage, margin_usd,
+                                  liquidation_price, strategy_id, strategy_name)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ''', (trade.timestamp, trade.market, trade.symbol, trade.side,
                   trade.quantity, trade.price, trade.commission, trade.net_amount,
                   trade.balance_after, trade.pnl, trade.pnl_pct, trade.exit_reason,
                   trade.commission, trade.direction, trade.leverage, trade.margin_usd,
-                  trade.liquidation_price))
+                  trade.liquidation_price, int(trade.strategy_id or 1),
+                  trade.strategy_name or "SALMA-TRF-1H"))
             conn.commit()
             return cursor.lastrowid
 
     def _save_position(self, market: str, symbol: str, quantity: float, entry_price: float,
                        stop_loss: float = None, take_profit: float = None, highest_price: float = 0.0,
                        side: str = "LONG", leverage: int = 1, margin_usd: float = 0.0,
-                       liquidation_price: float = 0.0):
+                       liquidation_price: float = 0.0, strategy_id: int = 1,
+                       strategy_name: str = None):
         """Save position to database."""
         with sqlite3.connect(self.db_path) as conn:
             cursor = conn.cursor()
             cursor.execute('''
                 INSERT OR REPLACE INTO positions
                     (market, symbol, quantity, entry_price, entry_time, stop_loss, take_profit,
-                     highest_price, side, leverage, margin_usd, liquidation_price)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     highest_price, side, leverage, margin_usd, liquidation_price,
+                     strategy_id, strategy_name, strategy_alerted)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
             ''', (market, symbol, quantity, entry_price,
                   datetime.now(self.timezone).isoformat(), stop_loss, take_profit,
-                  highest_price, side, int(leverage), margin_usd, liquidation_price))
+                  highest_price, side, int(leverage), margin_usd, liquidation_price,
+                  int(strategy_id or 1), strategy_name or self.strategy_label(strategy_id)))
             conn.commit()
 
     def _update_position_quantity(self, market: str, symbol: str, new_quantity: float):
@@ -824,6 +913,14 @@ class PortfolioManager:
             ''', (int(enabled), float(target_usd), market, symbol))
             conn.commit()
 
+    def update_position_alerted(self, market: str, symbol: str, alerted: int = 1):
+        """Remember that a strategy signal alert (e.g. daily Salma red) was sent."""
+        with sqlite3.connect(self.db_path) as conn:
+            conn.execute(
+                "UPDATE positions SET strategy_alerted = ? WHERE market = ? AND symbol = ?",
+                (int(alerted), market, symbol))
+            conn.commit()
+
     def _remove_position(self, market: str, symbol: str):
         """Remove position from database."""
         with sqlite3.connect(self.db_path) as conn:
@@ -838,7 +935,8 @@ class PortfolioManager:
             cursor.execute('''
                 SELECT quantity, entry_price, entry_time, stop_loss, take_profit, highest_price,
                        breakeven_locked, tp_switch_enabled, tp_target_usd,
-                       side, leverage, margin_usd, liquidation_price
+                       side, leverage, margin_usd, liquidation_price,
+                       strategy_id, strategy_name, strategy_alerted
                 FROM positions WHERE market = ? AND symbol = ?
             ''', (market, symbol))
             row = cursor.fetchone()
@@ -846,7 +944,8 @@ class PortfolioManager:
             if row:
                 (quantity, entry_price, entry_time, stop_loss, take_profit, highest_price,
                  breakeven_locked, tp_switch_enabled, tp_target_usd,
-                 side, leverage, margin_usd, liquidation_price) = row
+                 side, leverage, margin_usd, liquidation_price,
+                 strategy_id, strategy_name, strategy_alerted) = row
                 return Position(
                     market=market,
                     symbol=symbol,
@@ -865,6 +964,9 @@ class PortfolioManager:
                     leverage=int(leverage or 1),
                     margin_usd=float(margin_usd or 0.0),
                     liquidation_price=float(liquidation_price or 0.0),
+                    strategy_id=int(strategy_id or 1),
+                    strategy_name=(strategy_name or "SALMA-TRF-1H"),
+                    strategy_alerted=int(strategy_alerted or 0),
                 )
         return None
 
@@ -879,7 +981,8 @@ class PortfolioManager:
             cursor.execute('''
                 SELECT symbol, quantity, entry_price, entry_time, stop_loss, take_profit, highest_price,
                        breakeven_locked, tp_switch_enabled, tp_target_usd,
-                       side, leverage, margin_usd, liquidation_price
+                       side, leverage, margin_usd, liquidation_price,
+                       strategy_id, strategy_name, strategy_alerted
                 FROM positions WHERE market = ?
             ''', (market,))
             rows = cursor.fetchall()
@@ -888,7 +991,8 @@ class PortfolioManager:
             for row in rows:
                 (symbol, quantity, entry_price, entry_time, stop_loss, take_profit, highest_price,
                  breakeven_locked, tp_switch_enabled, tp_target_usd,
-                 side, leverage, margin_usd, liquidation_price) = row
+                 side, leverage, margin_usd, liquidation_price,
+                 strategy_id, strategy_name, strategy_alerted) = row
                 positions.append(Position(
                     market=market,
                     symbol=symbol,
@@ -907,6 +1011,9 @@ class PortfolioManager:
                     leverage=int(leverage or 1),
                     margin_usd=float(margin_usd or 0.0),
                     liquidation_price=float(liquidation_price or 0.0),
+                    strategy_id=int(strategy_id or 1),
+                    strategy_name=(strategy_name or "SALMA-TRF-1H"),
+                    strategy_alerted=int(strategy_alerted or 0),
                 ))
             return positions
 
@@ -1000,7 +1107,8 @@ class PortfolioManager:
                 action = "SATIM"
                 pnl_text = f"\n💰 <b>Net Kâr/Zarar:</b> {pnl:+.2f} {currency} ({trade.pnl_pct:+.2f}%)"
 
-            message = f"""{emoji} <b>{action} İşlemi</b>
+            message = f"""🏷️ <b>{trade.strategy_name or 'SALMA-TRF-1H'}</b>
+{emoji} <b>{action} İşlemi</b>
 
 📊 <b>Sembol:</b> {trade.symbol}
 📈 <b>Yön:</b> {trade.side}
