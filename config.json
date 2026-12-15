@@ -168,7 +168,11 @@
         "timeframe": "1h",
         "confirm_timeframe": "5m",
         "min_score": 65,
-        "slots": {"BIST": 1, "CRYPTO": 2, "FUTURES": 1}
+        "slots": {
+          "BIST": 1,
+          "CRYPTO": 2,
+          "FUTURES": 1
+        }
       },
       "2": {
         "name": "SALMA-TRF-1D",
@@ -176,17 +180,23 @@
         "timeframe": "1d",
         "min_score": 60,
         "green_days": 3,
-        "slots": {"BIST": 1, "CRYPTO": 1}
+        "slots": {
+          "BIST": 1,
+          "CRYPTO": 1
+        }
       },
       "3": {
         "name": "IBS-1D",
         "enabled": true,
         "timeframe": "1d",
         "min_score": 0,
-        "ibs_entry": 0.10,
+        "ibs_entry": 0.1,
         "ibs_exit": 0.75,
         "emergency_stop_pct": 0.08,
-        "slots": {"BIST": 1, "CRYPTO": 1}
+        "slots": {
+          "BIST": 1,
+          "CRYPTO": 1
+        }
       },
       "4": {
         "name": "SALMA-PO3-4H",
@@ -197,7 +207,10 @@
         "rr": 2.5,
         "sweep_lookback": 12,
         "sweep_buffer_pct": 0.001,
-        "slots": {"FUTURES": 1, "CRYPTO": 1}
+        "slots": {
+          "FUTURES": 1,
+          "CRYPTO": 1
+        }
       }
     },
     "risk_rules": {
@@ -223,7 +236,7 @@
       "futures_signal_exit": true,
       "min_signal_score": 65,
       "swing_profit_alert_pct": 0.2,
-      "swing_trail_gap": 0.10,
+      "swing_trail_gap": 0.1,
       "ibs_emergency_stop_pct": 0.08,
       "breakeven_mult": 1.0025,
       "crypto_breakeven_mult": 1.003,

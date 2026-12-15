@@ -23,10 +23,10 @@ DB_PATH = os.environ.get("SALMA_DB_PATH", os.path.join(BASE_DIR, "trading_bot.db
 CONFIG_PATH = os.path.join(BASE_DIR, "config.json")
 
 TR_TZ = timezone(timedelta(hours=3))
-# Cash start: the vaults were reset on 2026-12-15 09:00 (TIS) with
-# CRYPTO 1500 USDT / FUTURES 500 USDT / BIST 200.000 TRY.
+# Cash start: the vaults were reset on 2026-12-15 16:40 (TIS) to
+# CRYPTO 1500 USDT / FUTURES 500 USDT / BIST 200.000 TRY with no history.
 # config.json general.started_at is authoritative when present.
-DEFAULT_CASH_SPLIT_AT = "2026-12-15T09:00:00+03:00"
+DEFAULT_CASH_SPLIT_AT = "2026-12-15T16:40:00+03:00"
 
 
 def _cash_split_at():
