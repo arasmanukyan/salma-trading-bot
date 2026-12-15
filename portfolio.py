@@ -22,9 +22,11 @@ logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 # Fresh-start capital bases (used by the one-off reset / defaults)
+# Reset boundary: 2026-12-15 09:00 (TSI)
+TRADING_START_AT = "2026-12-15T09:00:00+03:00"
 INITIAL_CRYPTO_BALANCE = 1500.0
 INITIAL_FUTURES_BALANCE = 500.0
-INITIAL_BIST_BALANCE = 100000.0
+INITIAL_BIST_BALANCE = 200000.0
 
 
 def base_symbol(symbol: str) -> str:

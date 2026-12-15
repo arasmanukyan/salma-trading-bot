@@ -23,8 +23,24 @@ DB_PATH = os.environ.get("SALMA_DB_PATH", os.path.join(BASE_DIR, "trading_bot.db
 CONFIG_PATH = os.path.join(BASE_DIR, "config.json")
 
 TR_TZ = timezone(timedelta(hours=3))
-# Time the Spot (1500$) / Futures (500$) split went live (commit 68ae2dd).
-CASH_SPLIT_AT = "2026-12-14T14:15:00+03:00"
+# Cash start: the vaults were reset on 2026-12-15 09:00 (TIS) with
+# CRYPTO 1500 USDT / FUTURES 500 USDT / BIST 200.000 TRY.
+# config.json general.started_at is authoritative when present.
+DEFAULT_CASH_SPLIT_AT = "2026-12-15T09:00:00+03:00"
+
+
+def _cash_split_at():
+    try:
+        with open(CONFIG_PATH, encoding="utf-8") as f:
+            value = ((json.load(f) or {}).get("general", {}) or {}).get("started_at")
+        if value:
+            return str(value)
+    except Exception:
+        pass
+    return DEFAULT_CASH_SPLIT_AT
+
+
+CASH_SPLIT_AT = _cash_split_at()
 TRADES_PAGE_SIZE = 15
 
 
@@ -45,20 +61,16 @@ def _page_numbers(current, total):
 
 
 def _ensure_started_at(con):
-    """Store a read-only cash start timestamp (never touches money values)."""
+    """Store the cash start timestamp (never touches money values)."""
     try:
-        rows = con.execute("SELECT market, '2026-12-14 14:15:00' FROM balances").fetchall()
+        rows = con.execute("SELECT market, started_at FROM balances").fetchall()
     except sqlite3.OperationalError:
         return
-    fallback = CASH_SPLIT_AT
-    for row in rows:
-        market, started = row[0], row[1]
+    for market, started in rows:
         if started:
             continue
-        first = con.execute(
-            "SELECT '2026-12-14 14:15:00' WHERE market = ?", (market,)).fetchone()[0]
         con.execute("UPDATE balances SET started_at = ? WHERE market = ?",
-                    (first or fallback, market))
+                    (CASH_SPLIT_AT, market))
     con.commit()
 
 
@@ -213,7 +225,7 @@ form.inline{margin:0}
     <button type="button" id="btn-scan-now" onclick="triggerScanNow()" style="background:#238636;color:#fff;border:0;border-radius:6px;padding:8px 14px;font-size:13px;font-weight:700;cursor:pointer;white-space:nowrap">⚡ Scan Now</button>
   </div>
 </div>
-<div class="sub">BIST Limit: Maks 3 işlem (100.000 TL) | Spot Limit: Maks 4 işlem (1.500 $) | Futures: Maks 2 işlem (500 $, max 3x) | Otomatik Yenileme: 30 sn | Canlı fiyat: 15 sn</div>
+<div class="sub">BIST Limit: Maks 3 işlem (200.000 TL) | Spot Limit: Maks 5 işlem (1.500 $) | Futures: Maks 2 işlem (500 $, max 3x) | Otomatik Yenileme: 30 sn | Canlı fiyat: 15 sn</div>
 <div class="layout">
   <div class="col">
 {% macro eqcard(title, key, order) %}
@@ -1330,7 +1342,7 @@ def index():
         "FROM balances").fetchall()
     bals = {r["market"]: r["current_balance"] for r in bal_rows}
     initials = {r["market"]: r["initial_balance"] for r in bal_rows}
-    started = {r["market"]: "2026-12-14T14:15:00+03:00" for r in bal_rows}
+    started = {r["market"]: (r["started_at"] or CASH_SPLIT_AT) for r in bal_rows}
     currencies = {r["market"]: r["currency"] for r in bal_rows}
     raw_positions = cur.execute("SELECT * FROM positions").fetchall()
 
@@ -1439,7 +1451,7 @@ def index():
                     .get("min_signal_score", 65))
     return render_template_string(
         HTML,
-        bist_bal=bals.get("BIST", 100000.0),
+        bist_bal=bals.get("BIST", 200000.0),
         crypto_bal=bals.get("CRYPTO", 1500.0),
         futures_bal=bals.get("FUTURES", 500.0),
         stats=market_stats,
@@ -1535,7 +1547,8 @@ def api_positions_pnl():
     started_map = {}
     try:
         con = sqlite3.connect(DB_PATH)
-        started_map = {m: "2026-12-14 14:15:00" for m in ("CRYPTO", "FUTURES", "BIST")}
+        for m, s in con.execute("SELECT market, started_at FROM balances").fetchall():
+            started_map[m] = s or CASH_SPLIT_AT
         con.close()
     except sqlite3.Error:
         started_map = {}
