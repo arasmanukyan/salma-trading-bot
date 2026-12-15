@@ -84,12 +84,27 @@ class LiveEngine:
         self.bist_stop_pct = float(rr.get("bist_stop_pct", 0.05))
         self.crypto_tp_pct = float(rr.get("crypto_tp_pct", 0.022))
         self.crypto_be_pct = float(rr.get("crypto_be_pct", 0.012))
-        self.crypto_stop_pct = float(rr.get("crypto_stop_pct", 0.013))
+        self.crypto_stop_pct = float(rr.get("crypto_stop_pct", 0.028))
+        self.futures_stop_pct = float(rr.get("futures_stop_pct", 0.015))
         self.breakeven_mult = float(rr.get("crypto_breakeven_mult", 1.003))
         self.entry_max_above_salma = float(rr.get("entry_max_above_salma", 0.018))
         self.entry_min_rsi = float(rr.get("entry_min_rsi", 45))
         self.entry_max_rsi = float(rr.get("entry_max_rsi", 62))
+        # Minimum signal score required to actually open a position.
+        self.min_signal_score = int(rr.get("min_signal_score", 65))
         self._tp_lock = threading.Lock()
+
+        # One startup line so the live stop levels can be verified in the log
+        # (the -1.35% LTC exit was a config override, not a code path).
+        log.info(
+            "Risk kurallari: SPOT SL -%.2f%% | FUTURES SL -%.2f%% (3x marjda -%.2f%%) | "
+            "BIST SL -%.2f%% | min sinyal skoru %d/100",
+            self.crypto_stop_pct * 100.0,
+            self.futures_stop_pct * 100.0,
+            self.futures_stop_pct * 300.0,
+            self.bist_stop_pct * 100.0,
+            self.min_signal_score,
+        )
 
     def send_tg(self, text):
         if not self.token or not self.chat_id:
@@ -199,6 +214,13 @@ class LiveEngine:
             score += 10
 
         return min(score, 100)
+
+    def passes_score(self, score) -> bool:
+        """Single gate for the minimum entry score (config min_signal_score)."""
+        try:
+            return float(score or 0) >= float(self.min_signal_score)
+        except (TypeError, ValueError):
+            return False
 
     def check_entry_signal(self, latest, prev, df) -> tuple:
         """Entry logic — 3 clear rules (works for all Binance Spot pairs).
@@ -342,6 +364,7 @@ class LiveEngine:
             direction=getattr(pos, "side", "LONG") or "LONG",
             leverage=getattr(pos, "leverage", 1) or 1,
             margin_usd=getattr(pos, "margin_usd", 0.0) or 0.0,
+            highest_price=highest,
         )
 
         # Persist a fresh breakeven lock before anything else.
@@ -387,7 +410,8 @@ class LiveEngine:
                 reason = f"STOP_LOSS | GAP: -%{actual:.2f}"
                 extra = (f"\n⚠️ Uyarı: Hedef stop (-%{target:.2f}) "
                          f"ani hareketle aşıldı (-%{actual:.2f})")
-        trade = self.bot.portfolio.execute_sell(market, pos.symbol, price, exit_reason=reason)
+        trade = self.bot.portfolio.execute_sell(market, pos.symbol, price,
+                                                exit_reason=reason, notify=False)
         return trade, extra
 
     def check_stop_loss_and_signals(self, market: str, symbol: str, df: pd.DataFrame):
@@ -448,6 +472,10 @@ class LiveEngine:
             side, fscore = sig
             self.entry_signal_syms.add(symbol)
             self.watch_rows[-1]["side"] = side
+            if not self.passes_score(fscore):
+                log.debug(f"{symbol}: skor {fscore}/100 < esik {self.min_signal_score}, "
+                          "futures giris yok")
+                return
             open_cnt = len(pm.get_open_positions("FUTURES"))
             max_pos = self.markets_cfg.get("FUTURES", {}).get("max_positions", 2)
             if open_cnt >= max_pos:
@@ -476,12 +504,18 @@ class LiveEngine:
         if market == "BIST" and not self.is_market_open("BIST"):
             return
 
-        # Evaluate the 3-rule entry signal. Record it for the radar status even if
-        # there are no free slots or funds (score never blocks a candidate here).
+        # Evaluate the 3-rule entry signal. The raw signal is recorded for the
+        # radar, but a live order additionally needs score >= min_signal_score.
         signal_triggered, signal_type = self.check_entry_signal(latest, prev, df)
         if not signal_triggered:
             return
         self.entry_signal_syms.add(symbol)
+
+        # Weak/neutral scores never become a live order (threshold from config).
+        if not self.passes_score(score):
+            log.debug(f"{symbol}: skor {score}/100 < esik {self.min_signal_score}, "
+                      f"{market} giris yok")
+            return
 
         # Position slots / affordability only affect execution, not radar detection
         open_cnt = len(pm.get_open_positions(market))
@@ -605,13 +639,19 @@ class LiveEngine:
         # Rank candidates by score and execute top ones
         self.candidates.sort(key=lambda x: x["score"], reverse=True)
 
-        log.info(f"Toplam {len(self.candidates)} aday bulundu, skorlara göre sıralanıyor...")
+        log.info(f"Toplam {len(self.candidates)} aday bulundu, skorlara göre sıralanıyor "
+                 f"(alim esigi: {self.min_signal_score}/100)...")
         for c in self.candidates[:10]:
             log.info(f"  {c['symbol']}: Skor={c['score']} | Tip={c['signal_type']} | RSI={c['rsi']:.1f} | RVOL={c['rvol']:.2f} | TrendYaş={c['trend_age']} | ATR={c['atr']:.4f}")
 
-        # Execute buys for top candidates up to available slots per market
+        # Execute buys for top candidates up to available slots per market.
+        # The score threshold is re-checked here as a final guard, so a weak
+        # candidate can never reach the broker even if added elsewhere.
         for market in ["CRYPTO", "FUTURES", "BIST"]:
-            market_candidates = [c for c in self.candidates if c["market"] == market]
+            market_candidates = [
+                c for c in self.candidates
+                if c["market"] == market and self.passes_score(c.get("score"))
+            ]
             open_cnt = len(self.bot.portfolio.get_open_positions(market))
             max_pos = self.markets_cfg.get(market, {}).get("max_positions", 3)
             available_slots = max_pos - open_cnt
@@ -621,9 +661,13 @@ class LiveEngine:
                     trade = self.bot.portfolio.execute_futures_open(
                         c["symbol"], c["price"], c["qty"],
                         c["direction"], c["leverage"], c["margin_usd"],
+                        notify=False,   # this runner sends the single message below
                     )
                 else:
-                    trade = self.bot.portfolio.execute_buy(market, c["symbol"], c["price"], c["qty"])
+                    trade = self.bot.portfolio.execute_buy(
+                        market, c["symbol"], c["price"], c["qty"],
+                        notify=False,   # this runner sends the single message below
+                    )
                 if trade:
                     if market == "FUTURES":
                         self.send_tg(
@@ -665,7 +709,11 @@ class LiveEngine:
         )[:5]
 
         def _status(w):
-            base = "ALIM ADAYI" if w["symbol"] in entry_syms else "İZLEMEDE"
+            # "ALIM ADAYI" only when the signal is present AND the score clears
+            # the configured threshold, so the dashboard and the live log agree.
+            strong = (w["symbol"] in entry_syms
+                      and self.passes_score(w.get("score")))
+            base = "ALIM ADAYI" if strong else "İZLEMEDE"
             side = w.get("side")
             return f"{base} · {side}" if side else base
 

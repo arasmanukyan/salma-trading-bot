@@ -26,6 +26,25 @@ INITIAL_FUTURES_BALANCE = 500.0
 INITIAL_BIST_BALANCE = 100000.0
 
 
+def base_symbol(symbol: str) -> str:
+    """Canonical base asset, so one coin is one coin across vaults.
+
+    ``LTC/USDT`` (spot) and ``LTCUSDT`` (futures) both map to ``LTC``, which
+    lets us stop the same coin being opened twice from two different vaults.
+    BIST tickers are prefixed with ``BIST:`` because they are different
+    companies, not the same underlying asset.
+    """
+    s = str(symbol or "").upper().strip()
+    if s.endswith(".IS"):
+        return "BIST:" + s[:-3]
+    if "/" in s:
+        s = s.split("/", 1)[0]
+    for quote in ("USDT", "USDC", "BUSD", "FDUSD"):
+        if s.endswith(quote) and len(s) > len(quote):
+            return s[: -len(quote)]
+    return s
+
+
 @dataclass
 class Trade:
     """Trade record."""
@@ -419,11 +438,44 @@ class PortfolioManager:
             qty = round(qty, 6)         # 6 decimals for crypto
         return qty
 
+    def symbol_open_elsewhere(self, symbol: str, market: str, direction: str = "LONG"):
+        """Find an open position on the same coin in *another* vault.
+
+        Returns ``(market, symbol, direction)`` for the first match or None.
+        Only same-direction duplicates are refused: a spot LONG plus a
+        futures LONG on the same pair is one bet placed twice (the case that
+        doubled the LTC/USDT loss), while an opposite-side futures hedge is
+        a distinct trade.
+        """
+        base = base_symbol(symbol)
+        if not base:
+            return None
+        want = str(direction or "LONG").upper()
+        own = str(market or "").upper()
+        for mkt in ("CRYPTO", "FUTURES", "BIST"):
+            if mkt == own:
+                continue
+            for p in self.get_open_positions(mkt):
+                if base_symbol(p.symbol) != base:
+                    continue
+                have = "LONG"
+                if mkt == "FUTURES" and str(getattr(p, "side", "LONG") or "LONG").upper() == "SHORT":
+                    have = "SHORT"
+                if have == want:
+                    return (mkt, p.symbol, have)
+        return None
+
     def can_open_position(self, market: str, symbol: str, price: float, quantity: float) -> Tuple[bool, str]:
         """Check if we can open a new position (market-scoped limits, rounding tolerance)."""
         # Check if position already exists
         if self.has_position(market, symbol):
             return False, f"Position already exists for {symbol}"
+
+        # Refuse the same coin twice across vaults (spot + futures double bet)
+        dup = self.symbol_open_elsewhere(symbol, market)
+        if dup:
+            return False, (f"{symbol} already open in {dup[0]} as {dup[2]} "
+                           f"({dup[1]}); same-direction duplicate blocked")
 
         # Check balance
         cost = price * quantity
@@ -464,8 +516,13 @@ class PortfolioManager:
         return True, "OK"
 
     def execute_buy(self, market: str, symbol: str, price: float, quantity: float,
-                    stop_loss: float = None, take_profit: float = None) -> Optional[Trade]:
-        """Execute a buy order."""
+                    stop_loss: float = None, take_profit: float = None,
+                    notify: bool = True) -> Optional[Trade]:
+        """Execute a buy order.
+
+        ``notify=False`` suppresses PortfolioManager's generic Telegram message
+        so the caller can send its own single, richer notification.
+        """
         can_trade, reason = self.can_open_position(market, symbol, price, quantity)
         if not can_trade:
             logger.warning(f"Cannot buy {symbol}: {reason}")
@@ -500,8 +557,9 @@ class PortfolioManager:
         self._save_position(market, symbol, quantity, price, stop_loss, take_profit,
                             highest_price=price)
 
-        # Send Telegram notification
-        self._send_telegram_notification(trade, pnl=0)
+        # Send Telegram notification (caller may own the message)
+        if notify:
+            self._send_telegram_notification(trade, pnl=0)
 
         logger.info(f"BUY executed: {symbol} x{quantity} @ {price} (commission: {commission})")
         return trade
@@ -552,13 +610,20 @@ class PortfolioManager:
         return entry_price * (1 - (1.0 / lev) * 0.90)
 
     def execute_futures_open(self, symbol: str, price: float, quantity: float,
-                             direction: str, leverage: int, margin_usd: float) -> Optional[Trade]:
+                             direction: str, leverage: int, margin_usd: float,
+                             notify: bool = True) -> Optional[Trade]:
         """Open an isolated USDⓈ-M futures position, locking `margin_usd`."""
         market = "FUTURES"
         direction = str(direction).upper()
         if direction not in ("LONG", "SHORT"):
             return None
         if self.has_position(market, symbol):
+            return None
+        dup = self.symbol_open_elsewhere(symbol, market, direction)
+        if dup:
+            logger.warning(
+                f"Cannot open FUTURES {direction} {symbol}: already open in "
+                f"{dup[0]} as {dup[2]} ({dup[1]}); same-direction duplicate blocked")
             return None
         if len(self.get_open_positions(market)) >= self.market_max_positions(market):
             return None
@@ -596,7 +661,8 @@ class PortfolioManager:
             highest_price=price, side=direction, leverage=int(leverage),
             margin_usd=margin_usd, liquidation_price=liq,
         )
-        self._send_telegram_notification(trade, pnl=0)
+        if notify:
+            self._send_telegram_notification(trade, pnl=0)
         logger.info(
             f"FUTURES {direction} opened: {symbol} x{quantity} @ {price} "
             f"margin={margin_usd:.2f} lev={leverage}x liq={liq:.8g}"
@@ -604,8 +670,12 @@ class PortfolioManager:
         return trade
 
     def execute_sell(self, market: str, symbol: str, price: float, quantity: float = None,
-                     exit_reason: str = "") -> Optional[Trade]:
-        """Execute a sell order (closes position)."""
+                     exit_reason: str = "", notify: bool = True) -> Optional[Trade]:
+        """Execute a sell order (closes position).
+
+        ``notify=False`` suppresses PortfolioManager's generic Telegram message
+        so the caller can send its own single, richer notification.
+        """
         position = self.get_position(market, symbol)
         if not position:
             logger.warning(f"No position to sell for {symbol}")
@@ -676,8 +746,9 @@ class PortfolioManager:
         else:
             self._update_position_quantity(market, symbol, position.quantity - quantity)
 
-        # Send Telegram notification
-        self._send_telegram_notification(trade, pnl)
+        # Send Telegram notification (caller may own the message)
+        if notify:
+            self._send_telegram_notification(trade, pnl)
 
         logger.info(f"SELL executed: {symbol} x{quantity} @ {price} (PnL: {pnl:.2f}, {pnl_pct:.2f}%)")
         return trade

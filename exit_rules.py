@@ -1,12 +1,19 @@
 """Shared profit-protection exit rules.
 
-Used by both ``LiveEngine.evaluate_exit`` (hourly/15-min scanners) and the
-3-second live loop so the two can never drift apart.
+Used by ``LiveEngine.evaluate_exit`` (hourly/15-min scanners), the 15-second
+dashboard loop and ``android_runner.py`` so the three can never drift apart.
+Every threshold is read from ``strategy.risk_rules`` in config.json; the
+numbers below are only fallbacks.
 
-Spot order:
+Spot (CRYPTO):
 1. manual "Kar Yakala" switch (net USD target)
-2. tight trailing stop: activates at +1.45% move, trails 0.30% below peak
-3. stop loss: -1.80% move (unless overridden by higher locked stop)
+2. tight trailing stop: activates at +1.20% move, trails 0.45% below peak
+   and keeps at least a +0.75% locked stop
+3. hard stop loss: -2.80% move (config ``crypto_stop_pct``)
+
+Futures: take profit +1.20%, breakeven lock at +0.70%, stop loss -1.50% on the
+underlying price (-4.50% on the posted margin at 3x).
+BIST: take profit +2.00%, breakeven lock at +1.00%, stop loss -5.00%.
 """
 
 
@@ -28,8 +35,8 @@ def detect_stop_slippage(market, entry_price, exit_price, direction="LONG", risk
         warn = float(rr.get("bist_gap_pct", 0.055))
         move = price - entry
     else:  # SPOT / CRYPTO
-        target = float(rr.get("crypto_stop_pct", 0.018))
-        warn = float(rr.get("crypto_gap_pct", 0.021))
+        target = float(rr.get("crypto_stop_pct", 0.028))
+        warn = float(rr.get("crypto_gap_pct", 0.031))
         move = price - entry
 
     actual_loss_pct = max(0.0, -(move / entry) * 100.0)
@@ -137,10 +144,15 @@ def evaluate_position_exit(market, entry_price, quantity, current_price, exit_fe
 
     if not is_futures and not is_bist and trail_gap > 0:
         peak = max(float(highest_price or 0.0), price, entry)
-        activated = once_locked or (price >= entry * (1.0 + be_pct)) or (peak >= entry * (1.0 + be_pct))
+        # A lock below entry is stale (older ATR stop) and must not arm the
+        # trailing stop; only a real profit lock or a +BE move activates it.
+        locked_above_entry = bool(once_locked) and current_stop >= entry
+        activated = (locked_above_entry
+                     or (price >= entry * (1.0 + be_pct))
+                     or (peak >= entry * (1.0 + be_pct)))
         if activated:
             candidate_stop = peak * (1.0 - trail_gap)
-            # En az +%1.15 kilit tabani koru
+            # Keep a minimum profit lock: BE move minus the trailing gap.
             min_lock_stop = entry * (1.0 + max(0.0, be_pct - trail_gap))
             candidate_stop = max(candidate_stop, min_lock_stop)
 
@@ -175,7 +187,11 @@ def evaluate_position_exit(market, entry_price, quantity, current_price, exit_fe
     # 4) Trailing / Breakeven stop hit
     if once_locked:
         be_stop = float(current_stop or 0)
-        if be_stop > 0:
+        # A profit lock must sit on the profitable side of entry. A stale
+        # ATR/loss-side stop left in the DB (older builds) is ignored so it
+        # cannot close a spot position before the configured hard stop.
+        valid_lock = be_stop > 0 and (is_futures or be_stop >= entry)
+        if valid_lock:
             if is_futures:
                 hit = price <= be_stop if is_long else price >= be_stop
             else:
@@ -184,7 +200,7 @@ def evaluate_position_exit(market, entry_price, quantity, current_price, exit_fe
                 reason = "TRAILING_STOP" if (not is_futures and not is_bist and trail_gap > 0) else "BREAKEVEN_STOP"
                 return result(True, reason, lock, new_stop, stop_upd)
 
-    # 5) Hard Stop Loss
+    # 5) Hard Stop Loss (config only: spot -2.80%, BIST -5%, futures -1.50%)
     if is_futures:
         stop_hit = move_pct <= -stop_pct * 100.0
     else:

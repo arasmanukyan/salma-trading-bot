@@ -5,11 +5,12 @@ import re
 
 Telefon uzerinde kesintisiz calisir:
   * Her 15 saniyede bir acik pozisyonlari canli fiyatla kontrol eder:
-      SPOT     -> TP +%2.20 | SL -%1.30 | BE +%1.20 -> stop +%0.30
-      FUTURES  -> TP +%1.20 | SL -%1.50 | BE +%0.70 -> stop +/-%0.25
+      SPOT     -> SL -%2.80 | +%1.20 sonrasi zirveden %0.45 izleyen stop
+      FUTURES  -> TP +%1.20 | SL -%1.50 (-%4.50 marj, 3x) | BE +%0.70 -> stop +/-%0.25
       BIST     -> TP +%2.00 | SL -%5.00 | BE +%1.00 -> stop +%0.25
     (Esikler config.json -> strategy.risk_rules'tan okunur, kodda sabit degildir.)
-  * Saat basinda (dakika 02) tam tarama yapar ve yeni alim arar.
+  * Saat basinda (dakika 02) tam tarama yapar; yalnizca skoru esigi (varsayilan
+    65/100) gecen adaylara yeni alim yapar.
   * Islem acildiginda / kapandiginda / bakiye degistiginde trading_bot.db'yi
     GitHub'a gonderir:
         git add trading_bot.db && git commit -m "Bot: Android 7/24 guncelleme" && git push
@@ -403,6 +404,19 @@ class AndroidRunner:
         self.pm = self.engine.bot.portfolio
         self.risk_rules = self.engine.strategy_cfg.get("risk_rules", {})
 
+        # Effective stop levels (post-config) so the runner log proves which
+        # percentages are live, not just what the defaults claim.
+        self.spot_sl_pct = float(self.risk_rules.get("crypto_stop_pct", 0.028)) * 100.0
+        self.fut_sl_pct = float(self.risk_rules.get("futures_stop_pct", 0.015)) * 100.0
+        self.bist_sl_pct = float(self.risk_rules.get("bist_stop_pct", 0.05)) * 100.0
+        self.min_signal_score = int(self.risk_rules.get("min_signal_score", 65))
+        log.info(
+            "Risk kurallari: SPOT SL -%%%.2f | FUTURES SL -%%%.2f (3x marj -%%%.2f) | "
+            "BIST SL -%%%.2f | min skor %d/100",
+            self.spot_sl_pct, self.fut_sl_pct, self.fut_sl_pct * 3.0,
+            self.bist_sl_pct, self.min_signal_score,
+        )
+
         db_path = self.engine.cfg.get("database", {}).get("path", "trading_bot.db")
         if not os.path.isabs(db_path):
             db_path = os.path.join(BASE_DIR, db_path)
@@ -488,7 +502,8 @@ class AndroidRunner:
         self.stats["exits"] += 1
         log.info(f"SATIS [{market}] {pos.symbol} @ {price:.8g} | "
                  f"{trade.exit_reason} | K/Z {trade.pnl:+.2f} ({trade.pnl_pct:+.2f}%)")
-        # Portfoy bildirimi kendi mesajini atar; sebep ve kayma notu eklenir.
+        # Tek bildirim: PortfolioManager'in genel mesaji notify=False ile
+        # kapatildi, asagidaki detayli mesaj tek basina gonderilir.
         self.engine.send_tg(
             f"🔴 <b>SATIŞ [{market}] {pos.symbol}</b>\n"
             f"Fiyat: {price:.8g}\n"
@@ -747,7 +762,9 @@ class AndroidRunner:
             "🤖 <b>Android 7/24 Runner başlatıldı</b>\n"
             f"Pozisyon kontrolü: her {CHECK_INTERVAL} sn\n"
             f"Yeni alım taraması: her saat :{SCAN_MINUTE:02d}\n"
-            "Trail +%1.45 (-%0.30) | SL -%1.80 (SPOT)"
+            f"SPOT SL -%{self.spot_sl_pct:.2f} | FUTURES SL -%{self.fut_sl_pct:.2f} "
+            f"(3x -%{self.fut_sl_pct * 3:.2f}) | BIST SL -%{self.bist_sl_pct:.2f}\n"
+            f"Min sinyal skoru: {self.min_signal_score}/100"
         )
         log.info("7/24 dongu basladi.")
         next_scan_hint = None

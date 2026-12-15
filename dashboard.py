@@ -395,7 +395,7 @@ form.inline{margin:0}
   {% if page < total_pages %}<a class="pg" href="{{ url_for('index', side=side_filter, page=page+1) }}">Sonraki ›</a>{% else %}<span class="pg disabled">Sonraki ›</span>{% endif %}
 </div>
 {% endif %}
-<h2>Canlı Trend Radarı (ALIM ADAYI / İZLEMEDE)</h2>
+<h2>Canlı Trend Radarı (ALIM ADAYI: Skor ≥ {{ min_score }} / İZLEMEDE)</h2>
 <table class="responsive">
 <thead><tr><th>Piyasa</th><th>Sembol</th><th>Son Fiyat</th><th>Durum</th><th>Skor</th><th>Tarama Saati</th></tr></thead>
 <tbody>
@@ -1344,6 +1344,8 @@ def index():
     bist_pos = sum(1 for p in positions if p["market"] == "BIST")
     crypto_pos = sum(1 for p in positions if p["market"] == "CRYPTO")
     futures_pos = sum(1 for p in positions if p["market"] == "FUTURES")
+    min_score = int(((cfg.get("strategy", {}) or {}).get("risk_rules", {}) or {})
+                    .get("min_signal_score", 65))
     return render_template_string(
         HTML,
         bist_bal=bals.get("BIST", 100000.0),
@@ -1352,6 +1354,7 @@ def index():
         stats=market_stats,
         bist_pos=bist_pos, crypto_pos=crypto_pos, futures_pos=futures_pos,
         positions=positions, trades=trades, radar=radar,
+        min_score=min_score,
         side_filter=side_filter, trade_counts=trade_counts,
         page=page, total_pages=total_pages, total_count=total_count,
         page_numbers=page_numbers, trade_start_fmt=fmt_dt(start_iso),
@@ -1382,17 +1385,14 @@ def close_position():
     if price is None:
         return redirect(url_for("index"), code=303)
 
-    # Suppress PortfolioManager's generic Telegram message; we send a dedicated one.
-    # Serialise with the TP-switch endpoint so a position cannot be closed twice.
+    # PortfolioManager's generic message is suppressed (notify=False); we send
+    # one dedicated message below. Serialise with the TP-switch endpoint so a
+    # position cannot be closed twice.
     with _SELL_LOCK:
         if not pm.has_position(market, symbol):
             return redirect(url_for("index"), code=303)
-        saved_token = pm.telegram_token
-        pm.telegram_token = None
-        try:
-            trade = pm.execute_sell(market, symbol, price, exit_reason="MANUAL_CLOSE")
-        finally:
-            pm.telegram_token = saved_token
+        trade = pm.execute_sell(market, symbol, price,
+                                exit_reason="MANUAL_CLOSE", notify=False)
 
     if trade:
         _send_manual_sell_tg(cfg, trade, price)
@@ -1606,6 +1606,7 @@ def api_auto_sell():
             direction=direction,
             leverage=leverage,
             margin_usd=margin,
+            highest_price=float(getattr(pos, "highest_price", 0) or 0),
         )
         net = res["net_pnl_usd"]
         pnl_pct = res["pnl_pct"]
@@ -1650,12 +1651,7 @@ def api_auto_sell():
                 gap_note = (f"\n⚠️ Uyarı: Hedef stop (-%{target_gap:.2f}) "
                             f"ani hareketle aşıldı (-%{actual_gap:.2f})")
 
-        saved_token = pm.telegram_token
-        pm.telegram_token = None  # suppress generic message; we send a dedicated one
-        try:
-            trade = pm.execute_sell(market, symbol, price, exit_reason=reason)
-        finally:
-            pm.telegram_token = saved_token
+        trade = pm.execute_sell(market, symbol, price, exit_reason=reason, notify=False)
         if not trade:
             return jsonify(sold=False, reason="sell_failed", net_pnl_usd=round(net, 2))
         _send_manual_sell_tg(cfg, trade, price, reason=reason, extra_note=gap_note)
@@ -1703,12 +1699,8 @@ def api_trigger_tp_sell():
         if net < target:
             return jsonify(sold=False, reason="below_target", net_pnl_usd=round(net, 2))
 
-        saved_token = pm.telegram_token
-        pm.telegram_token = None  # suppress generic message; send dedicated one
-        try:
-            trade = pm.execute_sell(market, symbol, price, exit_reason="MANUAL_TP_SWITCH")
-        finally:
-            pm.telegram_token = saved_token
+        trade = pm.execute_sell(market, symbol, price,
+                                exit_reason="MANUAL_TP_SWITCH", notify=False)
         if not trade:
             return jsonify(sold=False, reason="sell_failed")
         _send_manual_sell_tg(cfg, trade, price, reason="KÂR YAKALA")
