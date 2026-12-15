@@ -324,13 +324,13 @@ class LiveEngine:
 
         return (True, "OK")
 
-    def calculate_position_size(self, market: str, price: float) -> float:
+    def calculate_position_size(self, market: str, price: float, strategy_id: int = 1) -> float:
         """Dynamic slice = current total portfolio value / max_positions.
 
         Delegates to PortfolioManager so sizing and can_open_position() stay in
         sync (no cross-check rejection). BIST -> whole shares, CRYPTO -> 6 dp.
         """
-        return self.bot.portfolio.calculate_position_size(market, price)
+        return self.bot.portfolio.calculate_position_size(market, price, strategy_id=strategy_id)
 
     def calculate_stop_loss(self, market: str, entry_price: float, atr: float, highest_price: float = None) -> float:
         """
@@ -544,7 +544,7 @@ class LiveEngine:
                         continue
                     if not self.passes_score(score, sid):
                         continue
-                    qty = pm.calculate_position_size(market, price)
+                    qty = pm.calculate_position_size(market, price, strategy_id=sid)
                     if qty <= 0:
                         continue
                     ok, reason = pm.can_open_position(market, symbol, price, qty,
@@ -630,7 +630,7 @@ class LiveEngine:
                                     "leverage": setup["leverage"],
                                     "margin_usd": setup["margin_usd"]})
                     else:
-                        qty = pm.calculate_position_size(market, price)
+                        qty = pm.calculate_position_size(market, price, strategy_id=4)
                         if qty <= 0:
                             continue
                         ok, reason = pm.can_open_position(market, symbol, price, qty,
@@ -771,7 +771,7 @@ class LiveEngine:
         if open_cnt >= max_pos:
             return
 
-        qty = self.calculate_position_size(market, current_price)
+        qty = self.calculate_position_size(market, current_price, strategy_id=1)
         if qty <= 0:
             return
 
