@@ -492,6 +492,26 @@ class LiveEngine:
             return ""
         conf = strategies.strategy_config(self.cfg, sid)
         if sid == 2:
+            if market == "BIST" and not int(getattr(pos, "strategy_alerted", 0) or 0):
+                last_row = df.iloc[-1]
+                trf_sig = int(last_row.get("trf_signal", 0) or 0)
+                trf_sh = int(last_row.get("trf_short", 0) or 0)
+                salma_col = int(last_row.get("salma_color", 0) or 0)
+                if (trf_sig == -1 or trf_sh == 1) and salma_col == 1:
+                    cur_px = float(last_row.get("close", 0) or 0)
+                    ent_px = float(getattr(pos, "entry_price", 0) or 0)
+                    qty_v = float(getattr(pos, "quantity", 0) or 0)
+                    pnl_tl = (cur_px - ent_px) * qty_v if ent_px > 0 else 0.0
+                    pnl_pct = ((cur_px / ent_px) - 1.0) * 100.0 if ent_px > 0 else 0.0
+                    self.send_tg(
+                        f"\U0001f6a8 <b>D\u0130KKAT \u2014 UZUN VADE BIST TRF SHORT UYARISI</b> \U0001f6a8\n"
+                        f"\U0001f4cc <b>Hisse:</b> <code>{symbol}</code> ({getattr(pos, 'strategy_name', 'SALMA-TRF-1D')})\n"
+                        f"\u26a0\ufe0f <b>Durum:</b> G\u00fcnl\u00fck grafikte <b>TRF ilk SHORT</b> sinyalini yakt\u0131! (SALMA hen\u00fcz k\u0131rm\u0131z\u0131ya d\u00f6nmedi)\n"
+                        f"\U0001f4b0 <b>Giri\u015f / Anl\u0131k / K-Z:</b> {ent_px:.2f} \u20ba \u2192 {cur_px:.2f} \u20ba ({pnl_tl:+.2f} \u20ba / {pnl_pct:+.2f}%)\n"
+                        f"\U0001f449 <i>K\u00e2r\u0131 korumak i\u00e7in grafi\u011fi kontrol edip manuel kapatmay\u0131 de\u011ferlendirebilirsin.</i>"
+                    )
+                    self.bot.portfolio.update_position_alerted(market, symbol, 1)
+                    pos.strategy_alerted = 1
             action, reason = strategies.swing_exit(df)
             if action in ("ALERT", "HOLD") and not int(getattr(pos, "strategy_alerted", 0) or 0):
                 self.send_tg(
@@ -514,7 +534,7 @@ class LiveEngine:
         bist_list = list(bist_syms or [])
         if not bist_list:
             bist_list = list(self.markets_cfg.get("BIST", {}).get("symbols", []) or [])
-        bist_list = bist_list[:40]
+        bist_list = bist_list[:100]
         universes = [("CRYPTO", list(cry_syms or [])[:15])]
         if self.is_market_open("BIST") and bist_list:
             universes.append(("BIST", bist_list))

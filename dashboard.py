@@ -247,7 +247,7 @@ form.inline{margin:0}
     {% elif key == 'FUTURES' %}
     <div class="substat" style="color:#d2a8ff;font-size:11px;margin-top:3px">Kurallar: TP: +%1.20 (+%3.60) &middot; Kilit: +%0.70 &rarr; +%0.45 &middot; SL: -%1.50 (-%4.50)</div>
     {% elif key == 'BIST' %}
-    <div class="substat" style="color:#3fb950;font-size:11px;margin-top:3px">Kurallar: TP: +%2.00 &middot; Kilit: +%1.40 &rarr; +%0.60 &middot; SL: -%5.00</div>
+    <div class="substat" style="color:#3fb950;font-size:11px;margin-top:3px">K\u0131sa Vade: TP +%2.00 &middot; Kilit +%1.40 &rarr; +%0.60 &middot; SL -%5.00<br>Uzun Vade (1D): Trend \u00c7\u0131k\u0131\u015f\u0131 + TRF Short TG Uyar\u0131s\u0131 &middot; Kilit +%20 &rarr; -%10 Trail &middot; SL -%5.00</div>
     {% endif %}
     <div class="substat meta-line" id="meta-{{ key }}">Başlangıç: {{ s.started_at_fmt }} · Süre &amp; Günlük Ort.: {{ "%.0f"|format(s.elapsed_hours) }} saat ({{ dsign }}{{ s.daily_avg|abs|fmt_money }} {{ s.cur_symbol }} / {{ dpsign }}%{{ "%.2f"|format(s.daily_avg_pct|abs) }})</div>
     <div class="pos-strip" id="posstrip-{{ key }}">
