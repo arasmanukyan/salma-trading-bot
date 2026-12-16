@@ -269,7 +269,7 @@
         "name": "SALMA-TRF-1D",
         "enabled": true,
         "timeframe": "1d",
-        "min_score": 60,
+        "min_score": 0,
         "green_days": 3,
         "slots": {
           "BIST": 4,

@@ -473,7 +473,6 @@ class LiveEngine:
             if df is None or len(df) < 60:
                 cache[key] = (now, None)
                 return None
-            df = df.iloc[:-1]  # only closed daily candles
             out = calculate_all_indicators(df, self.bot.salma_params, self.bot.trf_params)
             cache[key] = (now, out)
             return out

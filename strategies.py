@@ -28,8 +28,8 @@ DEFAULT_STRATEGIES = {
     },
     2: {
         "name": STRATEGY_NAMES[2], "enabled": True,
-        "timeframe": "1d", "min_score": 60, "green_days": 3,
-        "slots": {"BIST": 1, "CRYPTO": 1},
+        "timeframe": "1d", "min_score": 0, "green_days": 3,
+        "slots": {"BIST": 4, "CRYPTO": 1},
     },
     3: {
         "name": STRATEGY_NAMES[3], "enabled": True,
