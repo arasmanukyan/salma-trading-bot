@@ -600,8 +600,13 @@ class AndroidRunner:
             out.append(f"  └ <b>{pos.symbol}</b>{side_tag}: {pnl:+.2f} {unit} ({pnl_pct:+.2f}%)")
         return out
 
-    def _send_hourly_report(self, elapsed_sec):
+    def _send_hourly_report(self, elapsed_sec, force=False):
         try:
+            hour_key = datetime.now(TG).strftime("%Y-%m-%d %H")
+            if not force and getattr(self, "_last_hourly_key", None) == hour_key:
+                log.info(f"Saatlik rapor bu saat ({hour_key}) icin zaten gonderildi, atlandi.")
+                return
+            self._last_hourly_key = hour_key
             pm = self.engine.bot.portfolio
             bist_bal = pm.get_balance("BIST")
             cry_bal = pm.get_balance("CRYPTO")
@@ -737,7 +742,7 @@ class AndroidRunner:
                 if text.startswith("/scan") or text.startswith("/tara"):
                     triggered = "telegram"
                 elif text.startswith("/durum") or text.startswith("/status"):
-                    self._send_hourly_report(0.0)
+                    self._send_hourly_report(0.0, force=True)
                 elif text.startswith("/guncelle") or text.startswith("/update") or text.startswith("/restart"):
                     if getattr(self, "_tg_offset", None) is not None:
                         try:
@@ -789,6 +794,11 @@ class AndroidRunner:
         return pushed
 
     def run_forever(self):
+        try:
+            import subprocess
+            subprocess.run(["termux-wake-lock"], timeout=3, check=False)
+        except Exception:
+            pass
         self.engine.send_tg(
             "🤖 <b>Android 7/24 Runner başlatıldı</b>\n"
             f"Pozisyon kontrolü: her {CHECK_INTERVAL} sn\n"

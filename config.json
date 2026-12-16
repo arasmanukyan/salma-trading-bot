@@ -261,8 +261,8 @@
         "min_score": 65,
         "slots": {
           "BIST": 3,
-          "CRYPTO": 2,
-          "FUTURES": 1
+          "CRYPTO": 3,
+          "FUTURES": 3
         }
       },
       "2": {
@@ -291,17 +291,14 @@
       },
       "4": {
         "name": "SALMA-PO3-4H",
-        "enabled": true,
+        "enabled": false,
         "timeframe": "4h",
         "entry_timeframe": "15m",
         "min_score": 55,
         "rr": 2.5,
         "sweep_lookback": 12,
         "sweep_buffer_pct": 0.001,
-        "slots": {
-          "FUTURES": 1,
-          "CRYPTO": 1
-        }
+        "slots": {}
       }
     },
     "risk_rules": {

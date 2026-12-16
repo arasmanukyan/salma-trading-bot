@@ -24,7 +24,7 @@ DEFAULT_STRATEGIES = {
     1: {
         "name": STRATEGY_NAMES[1], "enabled": True,
         "timeframe": "1h", "confirm_timeframe": "5m", "min_score": 65,
-        "slots": {"BIST": 1, "CRYPTO": 2, "FUTURES": 1},
+        "slots": {"BIST": 3, "CRYPTO": 3, "FUTURES": 3},
     },
     2: {
         "name": STRATEGY_NAMES[2], "enabled": True,
@@ -38,10 +38,10 @@ DEFAULT_STRATEGIES = {
         "slots": {"BIST": 1, "CRYPTO": 1},
     },
     4: {
-        "name": STRATEGY_NAMES[4], "enabled": True,
+        "name": STRATEGY_NAMES[4], "enabled": False,
         "timeframe": "4h", "entry_timeframe": "15m", "min_score": 55,
         "rr": 2.5, "sweep_lookback": 12, "sweep_buffer_pct": 0.001,
-        "slots": {"FUTURES": 1, "CRYPTO": 1},
+        "slots": {},
     },
 }
 
