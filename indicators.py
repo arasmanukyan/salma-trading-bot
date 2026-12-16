@@ -334,7 +334,8 @@ def heikin_ashi(df: pd.DataFrame) -> pd.DataFrame:
 def calculate_all_indicators(
     df: pd.DataFrame,
     salma_params: dict = None,
-    trf_params: dict = None
+    trf_params: dict = None,
+    use_ha: bool = True
 ) -> pd.DataFrame:
     """
     Calculate all indicators and add them to the DataFrame.
@@ -366,14 +367,21 @@ def calculate_all_indicators(
     df['ha_green'] = (df['ha_close'] >= df['ha_open']).astype(int)
     df['ha_green_age'] = _run_length(df['ha_green'] == 1)
 
-    # IBS on the Heikin Ashi range (strategy [IBS-1D]).
+    # IBS on both Heikin Ashi and standard OHLC range (strategy [IBS-1D]).
     rng = (df['ha_high'] - df['ha_low']).replace(0, np.nan)
-    df['ha_ibs'] = ((df['ha_close'] - df['ha_low']) / rng).clip(lower=0.0, upper=1.0)
-    df['ha_ibs'] = df['ha_ibs'].fillna(0.5)
+    df['ha_ibs'] = ((df['ha_close'] - df['ha_low']) / rng).clip(lower=0.0, upper=1.0).fillna(0.5)
+    std_rng = (df['high'] - df['low']).replace(0, np.nan)
+    df['std_ibs'] = ((df['close'] - df['low']) / std_rng).clip(lower=0.0, upper=1.0).fillna(0.5)
 
-    close = df['ha_close']
-    high = df['ha_high']
-    low = df['ha_low']
+    df['candle_green'] = (df['close'] >= df['open']).astype(int)
+    if use_ha:
+        close = df['ha_close']
+        high = df['ha_high']
+        low = df['ha_low']
+    else:
+        close = df['close']
+        high = df['high']
+        low = df['low']
     volume = df['volume']
 
     # SALMA v3.0

@@ -258,7 +258,7 @@
         "enabled": true,
         "timeframe": "1h",
         "confirm_timeframe": "5m",
-        "min_score": 65,
+        "min_score": 50,
         "slots": {
           "BIST": 3,
           "CRYPTO": 3,
@@ -346,7 +346,11 @@
       "rsi_min": 50,
       "rsi_max": 72,
       "rvol_min": 1.2
-    }
+    },
+    "min_signal_score": 50,
+    "entry_min_rsi": 40,
+    "entry_max_rsi": 68,
+    "entry_max_above_salma": 0.03
   },
   "telegram": {
     "enabled": true,

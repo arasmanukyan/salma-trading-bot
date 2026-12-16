@@ -23,7 +23,7 @@ STRATEGY_NAMES = {
 DEFAULT_STRATEGIES = {
     1: {
         "name": STRATEGY_NAMES[1], "enabled": True,
-        "timeframe": "1h", "confirm_timeframe": "5m", "min_score": 65,
+        "timeframe": "1h", "confirm_timeframe": "5m", "min_score": 50,
         "slots": {"BIST": 3, "CRYPTO": 3, "FUTURES": 3},
     },
     2: {
@@ -81,16 +81,16 @@ def _is_long(direction) -> bool:
 
 
 def confirm_alignment(df, direction="LONG") -> bool:
-    """Lower timeframe HA Salma + TRF must agree with the higher timeframe."""
+    """Lower timeframe standard OHLC Salma + TRF must agree with the 1H HA trend."""
     if df is None or len(df) < 3:
         return False
     row = df.iloc[-1]
     color = int(_f(row, "salma_color"))
     trf = int(_f(row, "trf_signal"))
-    ha_green = int(_f(row, "ha_green"))
+    green = int(_f(row, "candle_green", _f(row, "ha_green")))
     if _is_long(direction):
-        return color == 1 and trf == 1 and ha_green == 1
-    return color == -1 and trf == -1 and ha_green == 0
+        return color == 1 and trf == 1 and green == 1
+    return color == -1 and trf == -1 and green == 0
 
 
 def signal_salma_trf(df, direction="LONG") -> bool:
@@ -134,11 +134,11 @@ def signal_swing_1d(df, green_days: int = 3) -> dict:
 
 
 def signal_ibs_1d(df, entry_level: float = 0.10) -> dict:
-    """Strategy 3: buy at daily close when HA IBS is in the bottom 10%."""
+    """Strategy 3: buy at daily close when standard OHLC IBS is in the bottom 10%."""
     if df is None or len(df) < 5:
         return None
     row = df.iloc[-1]
-    ibs = _f(row, "ha_ibs", 0.5)
+    ibs = _f(row, "std_ibs", _f(row, "ha_ibs", 0.5))
     if ibs <= float(entry_level):
         return {"signal_type": f"IBS_{ibs:.2f}", "direction": "LONG", "ibs": ibs}
     return None
@@ -263,7 +263,8 @@ def swing_exit(df, rr: dict = None) -> tuple:
 
 
 def ibs_exit(df, exit_level: float = 0.75) -> bool:
-    """Strategy 3: daily HA close in the top quartile of its range."""
+    """Strategy 3: daily standard OHLC close in the top quartile of its range."""
     if df is None or len(df) < 2:
         return False
-    return _f(df.iloc[-1], "ha_ibs", 0.5) >= float(exit_level)
+    row = df.iloc[-1]
+    return _f(row, "std_ibs", _f(row, "ha_ibs", 0.5)) >= float(exit_level)

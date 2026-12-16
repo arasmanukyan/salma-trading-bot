@@ -241,7 +241,7 @@ class LiveEngine:
                 log.debug(f"{symbol}: {tf} onay verisi yok, giris yok")
                 return False
             df = calculate_all_indicators(df.iloc[:-1], self.bot.salma_params,
-                                          self.bot.trf_params)
+                                          self.bot.trf_params, use_ha=False)
             return strategies.confirm_alignment(df, direction)
         except Exception as exc:
             log.debug(f"{symbol}: {tf} onay hatasi: {exc}")
@@ -268,7 +268,7 @@ class LiveEngine:
 
         # 2) SALMA green, within first 3 green bars
         salma_green_age = int(latest.get("salma_green_age", 0) or 0)
-        if not (1 <= salma_green_age <= 3):
+        if not (1 <= salma_green_age <= 6):
             return (False, "")
 
         # 3) Price confirmation: close above SALMA
