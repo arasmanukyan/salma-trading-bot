@@ -1344,7 +1344,7 @@ def index():
     initials = {r["market"]: r["initial_balance"] for r in bal_rows}
     started = {r["market"]: (r["started_at"] or CASH_SPLIT_AT) for r in bal_rows}
     currencies = {r["market"]: r["currency"] for r in bal_rows}
-    raw_positions = cur.execute("SELECT * FROM positions").fetchall()
+    raw_positions = cur.execute("SELECT * FROM positions ORDER BY rowid DESC").fetchall()
 
     # Trade history: from the cash-split start onwards, server-side paging/filter.
     start_candidates = [CASH_SPLIT_AT] + [v for v in started.values() if v]
