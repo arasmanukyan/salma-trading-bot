@@ -835,7 +835,7 @@ def _yahoo_price(symbol: str):
     try:
         r = requests.get(
             f"https://query1.finance.yahoo.com/v8/finance/chart/{symbol}",
-            params={"interval": "1m", "range": "1d"},
+            params={"interval": "1m", "range": "5d"},
             headers={"User-Agent": "Mozilla/5.0"}, timeout=5,
         )
         if r.ok:
@@ -844,6 +844,10 @@ def _yahoo_price(symbol: str):
                       if c is not None]
             if closes:
                 return float(closes[-1])
+            meta = result.get("meta") or {}
+            for k in ("regularMarketPrice", "chartPreviousClose", "previousClose"):
+                if meta.get(k):
+                    return float(meta[k])
     except Exception:
         pass
     return None
