@@ -177,7 +177,7 @@
       "min_commission": 0.0,
       "symbols": [],
       "scan_all": true,
-      "max_positions": 2,
+      "max_positions": 3,
       "strong_margin_usd": 500.0,
       "standard_margin_usd": 250.0,
       "min_margin_usd": 100.0,
