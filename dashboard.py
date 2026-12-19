@@ -330,7 +330,7 @@ form.inline{margin:0}
   <td data-label="Giriş Fiyatı">{{ p.entry_price|fmt_price }}</td>
   <td data-label="Güncel Fiyat">{{ p.current_price|fmt_price }}</td>
   <td data-label="Pozisyon Değeri" data-value-key="{{ p.key }}">{{ p.open_value|fmt_money }} {{ p.cur_symbol }} → {{ p.live_value|fmt_money }} {{ p.cur_symbol }}{% if p.is_futures %}<div class="tp-hint">Pozisyon: {{ (p.quantity * p.entry_price)|fmt_money }} $ ({{ p.leverage }}x)</div>{% endif %}</td>
-  <td data-label="Likidasyon Fiyatı">{{ p.liquidation_price|fmt_price if p.is_futures else '-' }}</td>
+  <td data-label="Likidasyon Fiyatı">{{ p.liquidation_price|fmt_price if p.is_futures else '-' }}</td><td>{% if p.breakeven_locked and p.stop_loss %}<span class="badge" style="background:#1f3d2b;color:#3fb950;">🔒 {{ "%.4f"|format(p.stop_loss) }}</span>{% else %}-{% endif %}</td>
   <td data-label="Anlık Kâr/Zarar" class="{{ cls }}" data-pnl-key="{{ p.key }}">{{ sign }}{{ p.pnl_amount|abs|fmt_money }} {{ p.cur_symbol }} ({{ sign }}%{{ "%.2f"|format(p.pnl_pct|abs) }})</td>
   <td data-label="Giriş Zamanı">{{ p.entry_time_fmt }}</td>
   <td data-label="Hedef Kâr Yakala" class="td-tp">
