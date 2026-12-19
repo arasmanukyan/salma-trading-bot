@@ -317,7 +317,7 @@ form.inline{margin:0}
 </div>
 <h2>Açık Pozisyonlar</h2>
 <table class="responsive">
-<thead><tr><th>Piyasa</th><th>Sembol</th><th>Strateji</th><th>Miktar</th><th>Giriş Fiyatı</th><th>Güncel Fiyat</th><th>Pozisyon Değeri</th><th>Likidasyon Fiyatı</th><th>Anlık Kâr/Zarar</th><th>Giriş Zamanı</th><th>Hedef Kâr Yakala</th><th>İşlem</th></tr></thead>
+<thead><tr><th>Piyasa</th><th>Sembol</th><th>Strateji</th><th>Miktar</th><th>Giriş Fiyatı</th><th>Güncel Fiyat</th><th>Pozisyon Değeri</th><th>Likidasyon Fiyatı</th><th>Kilit Stop</th><th>Anlık Kâr/Zarar</th><th>Giriş Zamanı</th><th>Hedef Kâr Yakala</th><th>İşlem</th></tr></thead>
 <tbody>
 {% for p in positions %}
 {% set cls = 'pos' if p.pnl_amount >= 0 else 'neg' %}
