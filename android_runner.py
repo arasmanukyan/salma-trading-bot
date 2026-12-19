@@ -570,7 +570,7 @@ class AndroidRunner:
         for pos in positions:
             price = get_live_price(market, pos.symbol)
             if not price or price <= 0:
-                out.append(f"  └ {pos.symbol}: fiyat alınamadı")
+                out.append(f"  └ {pos.symbol}: fiyat alınamadı" + (f" 🔒{float(getattr(pos, 'stop_loss', 0)):.4f}" if getattr(pos, "breakeven_locked", 0) and float(getattr(pos, "stop_loss", 0) or 0) > 0 else ""))
                 continue
             qty = float(pos.quantity)
             entry = float(pos.entry_price)
