@@ -257,7 +257,7 @@ form.inline{margin:0}
       <span class="poschip">
         <b>{{ p.symbol }}</b>
         <span class="pcdir">{% if p.is_futures %}{{ p.direction }} {{ p.leverage }}x{% else %}ALIM{% endif %}</span>
-        <span class="{{ 'pos' if p.pnl_amount >= 0 else 'neg' }}">{{ '+' if p.pnl_amount >= 0 else '-' }}{{ p.pnl_amount|abs|fmt_money }} {{ p.cur_symbol }}</span>
+        <span class="{{ 'pos' if p.net_pnl_usd >= 0 else 'neg' }}">{{ '+' if p.net_pnl_usd >= 0 else '-' }}{{ p.net_pnl_usd|abs|fmt_money }} {{ p.cur_symbol }}</span>
         <form method="post" action="{{ url_for('close_position') }}" class="pcform">
           <input type="hidden" name="market" value="{{ p.market }}">
           <input type="hidden" name="symbol" value="{{ p.symbol }}">
@@ -320,8 +320,8 @@ form.inline{margin:0}
 <thead><tr><th>Piyasa</th><th>Sembol</th><th>Strateji</th><th>Miktar</th><th>Giriş Fiyatı</th><th>Güncel Fiyat</th><th>Pozisyon Değeri</th><th>Likidasyon Fiyatı</th><th>Kilit Stop</th><th>Anlık Kâr/Zarar</th><th>Giriş Zamanı</th><th>Hedef Kâr Yakala</th><th>İşlem</th></tr></thead>
 <tbody>
 {% for p in positions %}
-{% set cls = 'pos' if p.pnl_amount >= 0 else 'neg' %}
-{% set sign = '+' if p.pnl_amount >= 0 else '-' %}
+{% set cls = 'pos' if p.net_pnl_usd >= 0 else 'neg' %}
+{% set sign = '+' if p.net_pnl_usd >= 0 else '-' %}
 <tr>
   <td data-label="Piyasa"><span class="badge {{ p.badge_cls }}">{{ p.badge_text }}</span></td>
   <td data-label="Sembol"><b>{{ p.symbol }}</b></td>
@@ -331,7 +331,7 @@ form.inline{margin:0}
   <td data-label="Güncel Fiyat">{{ p.current_price|fmt_price }}</td>
   <td data-label="Pozisyon Değeri" data-value-key="{{ p.key }}">{{ p.open_value|fmt_money }} {{ p.cur_symbol }} → {{ p.live_value|fmt_money }} {{ p.cur_symbol }}{% if p.is_futures %}<div class="tp-hint">Pozisyon: {{ (p.quantity * p.entry_price)|fmt_money }} $ ({{ p.leverage }}x)</div>{% endif %}</td>
   <td data-label="Likidasyon Fiyatı">{{ p.liquidation_price|fmt_price if p.is_futures else '-' }}</td><td data-label="Kilit Stop">{% if p.breakeven_locked and p.stop_loss %}<span class="badge" style="background:#1f3d2b;color:#3fb950;">🔒 {{ "%.4f"|format(p.stop_loss) }}</span>{% else %}-{% endif %}</td>
-  <td data-label="Anlık Kâr/Zarar" class="{{ cls }}" data-pnl-key="{{ p.key }}">{{ sign }}{{ p.pnl_amount|abs|fmt_money }} {{ p.cur_symbol }} ({{ sign }}%{{ "%.2f"|format(p.pnl_pct|abs) }})</td>
+  <td data-label="Anlık Kâr/Zarar" class="{{ cls }}" data-pnl-key="{{ p.key }}">{{ sign }}{{ p.net_pnl_usd|abs|fmt_money }} {{ p.cur_symbol }} ({{ sign }}%{{ "%.2f"|format(p.pnl_pct|abs) }})</td>
   <td data-label="Giriş Zamanı">{{ p.entry_time_fmt }}</td>
   <td data-label="Hedef Kâr Yakala" class="td-tp">
     <div class="tp-cell">
@@ -652,10 +652,11 @@ async function autoSell(market, symbol, cell) {
       }
       const gross = (typeof d.gross_pnl === 'number') ? d.gross_pnl : d.net_pnl_usd;
       if (cell && typeof gross === 'number') {
-        const sign = gross >= 0 ? '+' : '-';
-        cell.textContent = sign + money(Math.abs(gross)) + ' ' + sym +
+        const net = (d.net_pnl_usd !== undefined) ? d.net_pnl_usd : gross;
+        const sign = net >= 0 ? '+' : '-';
+        cell.textContent = sign + money(Math.abs(net)) + ' ' + sym +
           ' (' + sign + '%' + Math.abs(d.pnl_pct).toFixed(2) + ')';
-        cell.className = gross >= 0 ? 'pos' : 'neg';
+        cell.className = net >= 0 ? 'pos' : 'neg';
       }
       if (d.sold || d.locked) location.reload();
     }
@@ -1295,7 +1296,7 @@ def _market_stats(positions, cash_by_market, initial_by_market, cfg=None, starte
                 entry_fees += max(notional * rate, min_fee)
         cash_view = cash + entry_fees
         open_value = sum(float(p["live_value"]) for p in ps)
-        unrealized = sum(float(p["pnl_amount"]) for p in ps)
+        unrealized = sum(float(p["net_pnl_usd"]) for p in ps)
         live_equity = cash_view + open_value
         total_pnl = live_equity - initial
         total_pnl_pct = (total_pnl / initial * 100) if initial else 0.0
@@ -1590,7 +1591,7 @@ def api_positions_pnl():
             fee = pm.calculate_commission(market, price * qty)
             net = gross - fee
             open_sum += live_value
-            unreal_sum += gross
+            unreal_sum += net
             position_count += 1
             if market != "FUTURES":
                 entry_fees += pm.calculate_commission(market, entry * qty)
