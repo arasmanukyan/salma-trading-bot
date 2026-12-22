@@ -149,7 +149,15 @@ class LiveEngine:
         market_cfg = self.markets_cfg.get(market, {})
         trading_days = market_cfg.get("trading_hours", {}).get("days", [0,1,2,3,4])
 
-        return weekday in trading_days
+        if weekday not in trading_days:
+            return False
+
+        # BIST Pay Piyasasi seans kilidi (TSI 10:00 - 18:05)
+        if market == "BIST":
+            t = (now.hour, now.minute)
+            return (10, 0) <= t <= (18, 5)
+
+        return True
 
     def calculate_signal_score(self, latest, prev, df) -> int:
         """
