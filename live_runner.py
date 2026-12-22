@@ -551,8 +551,11 @@ class LiveEngine:
                 df = self._daily_indicators(market, symbol)
                 if df is None or len(df) < 60:
                     continue
-                latest = df.iloc[-1]
-                prev = df.iloc[-2]
+                # Gunluk stratejide kapanmamis canli mum yerine son kapanmis gunluk mumu kullan
+                if len(df) < 62:
+                    continue
+                latest = df.iloc[-2]
+                prev = df.iloc[-3]
                 price = float(latest.get("close", 0) or 0)
                 if price <= 0 or pm.has_position(market, symbol):
                     continue
