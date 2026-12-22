@@ -543,13 +543,14 @@ class PortfolioManager:
         """Check if we can open a new position (market-scoped limits, rounding tolerance)."""
         # Check if position already exists
         if self.has_position(market, symbol):
+            return False, f"Position already exists for {symbol}"
+
         # Korelasyon kilidi: ayni anda hem PAXG hem XAUT acilmasin (cift altin riski)
         gold_group = {"PAXG/USDT", "XAUT/USDT", "PAXGUSDT", "XAUTUSDT"}
         if symbol.upper() in gold_group:
             for open_p in self.get_open_positions(market):
                 if open_p.symbol.upper() in gold_group and open_p.symbol.upper() != symbol.upper():
                     return False, f"Korelasyon kilidi: {open_p.symbol} zaten acik (cift altin engellendi)"
-            return False, f"Position already exists for {symbol}"
 
         # Per-strategy slot quota: one strategy must not lock the whole vault.
         if strategy_id is not None and self.strategy_capacity(strategy_id, market) <= 0:
