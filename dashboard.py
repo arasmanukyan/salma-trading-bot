@@ -356,15 +356,21 @@ form.inline{margin:0}
 </table>
 <h2>İşlem Geçmişi (Alım / Satım)</h2>
 <div class="eq-base" style="margin:-4px 0 10px">Başlangıç: {{ trade_start_fmt }}'den itibaren · {{ total_count }} işlem · Sayfa {{ page }} / {{ total_pages }}</div>
+<div class="tabs" id="marketTabs">
+  <a class="tab {{ 'active' if mkt_filter == 'ALL' else '' }}" href="{{ url_for('index', side=side_filter, strat=strat_filter, mkt='ALL', page=1) }}">T?m Piyasalar<span class="tab-count"> ({{ mkt_counts['ALL'] }})</span></a>
+  <a class="tab {{ 'active' if mkt_filter == 'BIST' else '' }}" href="{{ url_for('index', side=side_filter, strat=strat_filter, mkt='BIST', page=1) }}">BIST<span class="tab-count"> ({{ mkt_counts['BIST'] }})</span></a>
+  <a class="tab {{ 'active' if mkt_filter == 'CRYPTO' else '' }}" href="{{ url_for('index', side=side_filter, strat=strat_filter, mkt='CRYPTO', page=1) }}">SPOT<span class="tab-count"> ({{ mkt_counts['CRYPTO'] }})</span></a>
+  <a class="tab {{ 'active' if mkt_filter == 'FUTURES' else '' }}" href="{{ url_for('index', side=side_filter, strat=strat_filter, mkt='FUTURES', page=1) }}">FUTURES<span class="tab-count"> ({{ mkt_counts['FUTURES'] }})</span></a>
+</div>
 <div class="tabs" id="tradeTabs">
-  <a class="tab {{ 'active' if side_filter == 'ALL' else '' }}" href="{{ url_for('index', side='ALL', strat=strat_filter, page=1) }}">Tümü<span class="tab-count"> ({{ trade_counts['ALL'] }})</span></a>
-  <a class="tab {{ 'active' if side_filter == 'BUY' else '' }}" href="{{ url_for('index', side='BUY', strat=strat_filter, page=1) }}">Alım<span class="tab-count"> ({{ trade_counts['BUY'] }})</span></a>
-  <a class="tab {{ 'active' if side_filter == 'SELL' else '' }}" href="{{ url_for('index', side='SELL', strat=strat_filter, page=1) }}">Satım<span class="tab-count"> ({{ trade_counts['SELL'] }})</span></a>
+  <a class="tab {{ 'active' if side_filter == 'ALL' else '' }}" href="{{ url_for('index', side='ALL', strat=strat_filter, mkt=mkt_filter, page=1) }}">Tümü<span class="tab-count"> ({{ trade_counts['ALL'] }})</span></a>
+  <a class="tab {{ 'active' if side_filter == 'BUY' else '' }}" href="{{ url_for('index', side='BUY', strat=strat_filter, mkt=mkt_filter, page=1) }}">Alım<span class="tab-count"> ({{ trade_counts['BUY'] }})</span></a>
+  <a class="tab {{ 'active' if side_filter == 'SELL' else '' }}" href="{{ url_for('index', side='SELL', strat=strat_filter, mkt=mkt_filter, page=1) }}">Satım<span class="tab-count"> ({{ trade_counts['SELL'] }})</span></a>
 </div>
 <div class="tabs" id="strategyTabs">
-  <a class="tab {{ 'active' if strat_filter == 'ALL' else '' }}" href="{{ url_for('index', side=side_filter, strat='ALL', page=1) }}">Tüm Stratejiler</a>
+  <a class="tab {{ 'active' if strat_filter == 'ALL' else '' }}" href="{{ url_for('index', side=side_filter, strat='ALL', mkt=mkt_filter, page=1) }}">Tüm Stratejiler</a>
   {% for s in strategy_list %}
-  <a class="tab {{ 'active' if strat_filter == s.id|string else '' }}" href="{{ url_for('index', side=side_filter, strat=s.id, page=1) }}">{{ s.name }}<span class="tab-count"> ({{ s.count }})</span></a>
+  <a class="tab {{ 'active' if strat_filter == s.id|string else '' }}" href="{{ url_for('index', side=side_filter, strat=s.id, mkt=mkt_filter, page=1) }}">{{ s.name }}<span class="tab-count"> ({{ s.count }})</span></a>
   {% endfor %}
 </div>
 <div class="card" style="margin:0 0 14px">
@@ -1361,6 +1367,11 @@ def index():
     valid_strats = ("ALL", "1", "2", "3", "4")
     if strat_filter not in valid_strats:
         strat_filter = "ALL"
+    mkt_filter = (request.args.get("mkt") or "ALL").strip().upper()
+    if mkt_filter == "SPOT":
+        mkt_filter = "CRYPTO"
+    if mkt_filter not in ("ALL", "BIST", "CRYPTO", "FUTURES"):
+        mkt_filter = "ALL"
     try:
         page = int(request.args.get("page", 1))
     except (TypeError, ValueError):
@@ -1377,6 +1388,9 @@ def index():
     if strat_filter != "ALL":
         where += " AND COALESCE(strategy_id, 1) = ?"
         where_args.append(int(strat_filter))
+    if mkt_filter != "ALL":
+        where += " AND UPPER(market) = ?"
+        where_args.append(mkt_filter)
 
     total_count = cur.execute(
         f"SELECT COUNT(*) FROM trades WHERE {where}", where_args).fetchone()[0]
@@ -1402,6 +1416,12 @@ def index():
         "SELL": cur.execute(
             f"SELECT COUNT(*) FROM trades WHERE {base_where} AND side LIKE 'SELL%'",
             base_args).fetchone()[0],
+    }
+    mkt_counts = {
+        "ALL": trade_counts["ALL"],
+        "BIST": cur.execute(f"SELECT COUNT(*) FROM trades WHERE {base_where} AND UPPER(market) = 'BIST'", base_args).fetchone()[0],
+        "CRYPTO": cur.execute(f"SELECT COUNT(*) FROM trades WHERE {base_where} AND UPPER(market) = 'CRYPTO'", base_args).fetchone()[0],
+        "FUTURES": cur.execute(f"SELECT COUNT(*) FROM trades WHERE {base_where} AND UPPER(market) = 'FUTURES'", base_args).fetchone()[0],
     }
     page_numbers = _page_numbers(page, total_pages)
 
@@ -1461,7 +1481,7 @@ def index():
         futures_bal=bals.get("FUTURES", 500.0),
         stats=market_stats,
         bist_pos=bist_pos, crypto_pos=crypto_pos, futures_pos=futures_pos,
-        positions=positions, trades=trades, radar=radar,
+        positions=positions, trades=trades, radar=radar, mkt_filter=mkt_filter, mkt_counts=mkt_counts,
         min_score=min_score,
         side_filter=side_filter, trade_counts=trade_counts,
         strat_filter=strat_filter, strategy_list=strategy_list,

@@ -556,11 +556,11 @@ class LiveEngine:
                     continue
                 latest = df.iloc[-2]
                 prev = df.iloc[-3]
-                price = float(latest.get("close", 0) or 0)
+                price = float(df.iloc[-1].get("close", 0) or latest.get("close", 0) or 0)  # canli giris fiyati
                 if price <= 0 or pm.has_position(market, symbol):
                     continue
                 score = self.calculate_signal_score(latest, prev, df)
-                for sid in (2, 3):
+                for sid in (2,):  # IBS-1D (sid=3) devre disi birakildi
                     conf = strategies.strategy_config(self.cfg, sid)
                     if not conf.get("enabled", True) or market not in (conf.get("slots") or {}):
                         continue
