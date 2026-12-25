@@ -818,6 +818,13 @@ def _futures_price(symbol: str):
     except Exception:
         pass
 
+    # 6) 1000x kontrat fallback (?r. 1000PEPE/USDT -> PEPE/USDT spot fiyati * 1000)
+    if base.startswith("1000") and len(base) > 4:
+        spot_sym = f"{base[4:]}/USDT"
+        p = _binance_price(spot_sym) or _kucoin_price(spot_sym) or _extra_spot_price(spot_sym)
+        if p is not None and p > 0:
+            return float(p) * 1000.0
+
     return _binance_price(symbol)
 
 
