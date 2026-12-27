@@ -1,4 +1,4 @@
-﻿import os, time, threading, logging, json, urllib.request, urllib.parse
+﻿import os, time, threading, logging, json, sqlite3, urllib.request, urllib.parse
 from datetime import datetime, timezone, timedelta
 import ccxt, yfinance as yf, pandas as pd
 from bot import TradingBot
@@ -87,6 +87,38 @@ class LiveEngine:
         self.crypto_be_pct = float(rr.get("crypto_be_pct", 0.012))
         self.crypto_stop_pct = float(rr.get("crypto_stop_pct", 0.028))
         self.futures_stop_pct = float(rr.get("futures_stop_pct", 0.015))
+        # Rule 3: loosened Futures profit lock / fixed TP fallbacks.
+        self.futures_tp_pct = float(rr.get("futures_tp_pct", 0.018))
+        self.futures_be_pct = float(rr.get("futures_be_pct", 0.010))
+        self.futures_be_move = float(rr.get("futures_be_move", 0.003))
+        # Rule 1: root-symbol cooldown + single position per root.
+        self.cooldown_enabled = bool(rr.get("cooldown_enabled", True))
+        self.cooldown_stop_loss_hours = float(rr.get("cooldown_stop_loss_hours", 6))
+        self.cooldown_breakeven_hours = float(rr.get("cooldown_breakeven_hours", 3))
+        self.cooldown_strip_prefixes = [
+            str(p).upper() for p in (rr.get("cooldown_strip_prefixes") or ["1000"]) if str(p)
+        ]
+        self.block_same_root_open = bool(rr.get("block_same_root_open", True))
+        # Rule 2: Futures circuit breaker (rolling window, auto-reset).
+        self.circuit_breaker_enabled = bool(rr.get("circuit_breaker_enabled", True))
+        self.circuit_breaker_max_stops = int(rr.get("circuit_breaker_max_stops", 3))
+        self.circuit_breaker_window_hours = float(rr.get("circuit_breaker_window_hours", 24))
+        # Rule 4: 4H HTF bias for strategy 1 (SALMA-TRF-1H).
+        self.htf_confirm_enabled = bool(rr.get("htf_confirm_enabled", True))
+        self.htf_timeframe = str(rr.get("htf_timeframe", "4h"))
+        self.htf_cache_minutes = float(rr.get("htf_cache_minutes", 15))
+        # Rule 5: BTC 4H macro shield for altcoin Futures LONG.
+        self.btc_macro_shield_enabled = bool(rr.get("btc_macro_shield_enabled", True))
+        self.btc_macro_symbol = str(rr.get("btc_macro_symbol", "BTC/USDT"))
+        self.btc_macro_cache_minutes = float(rr.get("btc_macro_cache_minutes", 20))
+        self._htf_cache = {}
+        self._cb_tripped = False
+        # Normalized risk rules with new Futures fallbacks for the shared exit engine.
+        self.risk_rules = dict(rr)
+        self.risk_rules.setdefault("futures_tp_pct", self.futures_tp_pct)
+        self.risk_rules.setdefault("futures_be_pct", self.futures_be_pct)
+        self.risk_rules.setdefault("futures_be_move", self.futures_be_move)
+        self.strategy_cfg["risk_rules"] = self.risk_rules
         self.breakeven_mult = float(rr.get("crypto_breakeven_mult", 1.003))
         self.entry_max_above_salma = float(rr.get("entry_max_above_salma", 0.018))
         self.entry_min_rsi = float(rr.get("entry_min_rsi", 45))
@@ -255,6 +287,224 @@ class LiveEngine:
             log.debug(f"{symbol}: {tf} onay hatasi: {exc}")
             return False
 
+    # ------------------------------------------------------------------
+    # Risk / entry filters (cooldown, circuit breaker, 4H HTF, BTC shield)
+    # ------------------------------------------------------------------
+    def _root_symbol(self, symbol: str) -> str:
+        """Root coin for cross-market matching (1000PEPE/USDT -> PEPE)."""
+        s = str(symbol or "").upper().strip()
+        if s.endswith(".IS"):
+            return s
+        if "/" in s:
+            s = s.split("/", 1)[0]
+        for quote in ("USDT", "USDC", "BUSD", "FDUSD"):
+            if s.endswith(quote) and len(s) > len(quote):
+                s = s[:-len(quote)]
+                break
+        for prefix in self.cooldown_strip_prefixes:
+            if s.startswith(prefix) and len(s) > len(prefix):
+                s = s[len(prefix):]
+                break
+        return s
+
+    @staticmethod
+    def _parse_trade_ts(ts):
+        try:
+            dt = datetime.fromisoformat(str(ts))
+        except (TypeError, ValueError):
+            return None
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone(timedelta(hours=3)))
+        return dt
+
+    def _trades_db_path(self) -> str:
+        return getattr(self.bot.portfolio, "db_path", "trading_bot.db")
+
+    def _latest_closed_trade_for_root(self, root: str):
+        """Most recent CRYPTO/FUTURES SELL row whose root symbol matches."""
+        try:
+            with sqlite3.connect(self._trades_db_path()) as con:
+                rows = con.execute(
+                    "SELECT timestamp, market, symbol, exit_reason FROM trades "
+                    "WHERE side = 'SELL' AND market IN ('CRYPTO', 'FUTURES')"
+                ).fetchall()
+        except Exception as exc:
+            log.debug(f"Cooldown trade sorgusu hatasi: {exc}")
+            return None
+        best = None
+        for ts, market, symbol, exit_reason in rows:
+            if self._root_symbol(symbol) != root:
+                continue
+            dt = self._parse_trade_ts(ts)
+            if dt is None:
+                continue
+            if best is None or dt > best["timestamp"]:
+                best = {"timestamp": dt, "market": market,
+                        "symbol": symbol, "exit_reason": str(exit_reason or "")}
+        return best
+
+    def _cooldown_block(self, market: str, symbol: str) -> tuple:
+        """Rule 1: block on same-root open position and STOP/BE cooldown."""
+        root = self._root_symbol(symbol)
+        if not root:
+            return False, ""
+        if self.block_same_root_open:
+            pm = self.bot.portfolio
+            for mkt in ("CRYPTO", "FUTURES"):
+                for open_pos in pm.get_open_positions(mkt):
+                    if self._root_symbol(open_pos.symbol) == root:
+                        return True, (f"{root} zaten acik ({mkt} "
+                                      f"{open_pos.symbol}); ikinci pozisyon engellendi")
+        if not self.cooldown_enabled:
+            return False, ""
+        last = self._latest_closed_trade_for_root(root)
+        if not last:
+            return False, ""
+        reason = last["exit_reason"].upper()
+        elapsed_h = (datetime.now(timezone.utc) - last["timestamp"]).total_seconds() / 3600.0
+        if "STOP_LOSS" in reason and elapsed_h < self.cooldown_stop_loss_hours:
+            return True, (f"{root} STOP_LOSS cooldown: {elapsed_h:.1f}h / "
+                          f"{self.cooldown_stop_loss_hours:g}h")
+        if "BREAKEVEN_STOP" in reason and elapsed_h < self.cooldown_breakeven_hours:
+            return True, (f"{root} BREAKEVEN_STOP cooldown: {elapsed_h:.1f}h / "
+                          f"{self.cooldown_breakeven_hours:g}h")
+        return False, ""
+
+    def _futures_stop_loss_count(self) -> int:
+        """Rule 2: FUTURES STOP_LOSS closes inside the rolling window."""
+        cutoff = datetime.now(timezone.utc) - timedelta(hours=self.circuit_breaker_window_hours)
+        try:
+            with sqlite3.connect(self._trades_db_path()) as con:
+                rows = con.execute(
+                    "SELECT timestamp, exit_reason FROM trades "
+                    "WHERE market = 'FUTURES' AND side = 'SELL'"
+                ).fetchall()
+        except Exception as exc:
+            log.debug(f"Circuit breaker trade sorgusu hatasi: {exc}")
+            return 0
+        count = 0
+        for ts, exit_reason in rows:
+            if "STOP_LOSS" not in str(exit_reason or "").upper():
+                continue
+            dt = self._parse_trade_ts(ts)
+            if dt is not None and dt >= cutoff:
+                count += 1
+        return count
+
+    def _update_circuit_breaker_state(self) -> bool:
+        """Return True while tripped; send one Telegram line on each transition."""
+        if not self.circuit_breaker_enabled:
+            return False
+        count = self._futures_stop_loss_count()
+        tripped = count >= self.circuit_breaker_max_stops
+        if tripped and not self._cb_tripped:
+            self._cb_tripped = True
+            msg = (f"⛔ <b>CIRCUIT BREAKER AKTİF</b>: Son "
+                   f"{self.circuit_breaker_window_hours:g} saatte {count} FUTURES "
+                   f"STOP_LOSS (eşik {self.circuit_breaker_max_stops}) — yeni FUTURES girişleri durduruldu.")
+            log.warning(msg)
+            self.send_tg(msg)
+        elif not tripped and self._cb_tripped:
+            self._cb_tripped = False
+            msg = (f"✅ <b>CIRCUIT BREAKER KAPANDI</b>: Son "
+                   f"{self.circuit_breaker_window_hours:g} saatte {count} FUTURES "
+                   f"STOP_LOSS (eşik {self.circuit_breaker_max_stops}) — FUTURES girişleri tekrar aktif.")
+            log.info(msg)
+            self.send_tg(msg)
+        return tripped
+
+    def _htf_bias(self, market: str, symbol: str, timeframe: str = None,
+                  ttl_minutes: float = None):
+        """Closed 4H HTF bias: 'LONG', 'SHORT', 'NEUTRAL' or None on data error."""
+        tf = str(timeframe or self.htf_timeframe)
+        ttl = self.htf_cache_minutes if ttl_minutes is None else float(ttl_minutes)
+        key = (str(market or "").upper(), str(symbol or "").upper(), tf.lower())
+        now = time.time()
+        hit = self._htf_cache.get(key)
+        if hit and (now - hit[0]) < ttl * 60.0:
+            return hit[1]
+        try:
+            df = self.bot.data_feed.fetch_for_timeframe(market, symbol, tf, limit=300)
+            if df is None or len(df) < 60:
+                bars = 0 if df is None else len(df)
+                log.debug(f"{symbol}: {tf} HTF verisi yetersiz ({bars} bar), giris yok")
+                self._htf_cache[key] = (now, None)
+                return None
+            if len(df) > 1:
+                df = df.iloc[:-1]  # exclude the still-forming candle
+            ind = calculate_all_indicators(df, self.bot.salma_params, self.bot.trf_params)
+            row = ind.iloc[-1]
+            color = int(row.get("salma_color", 0) or 0)
+            trf = int(row.get("trf_signal", 0) or 0)
+            if color == 1 and trf == 1:
+                bias = "LONG"
+            elif color == -1 and trf == -1:
+                bias = "SHORT"
+            else:
+                bias = "NEUTRAL"
+            self._htf_cache[key] = (now, bias)
+            return bias
+        except Exception as exc:
+            log.debug(f"{symbol}: {tf} HTF veri hatasi: {exc}")
+            self._htf_cache[key] = (now, None)
+            return None
+
+    def _btc_macro_bearish(self) -> tuple:
+        """Rule 5: (is_bearish, data_available) from cached BTC/USDT 4H bias."""
+        bias = self._htf_bias("CRYPTO", self.btc_macro_symbol, self.htf_timeframe,
+                              ttl_minutes=self.btc_macro_cache_minutes)
+        if bias is None:
+            log.debug(f"BTC 4H makro kalkan: {self.btc_macro_symbol} verisi alinamadi")
+            return False, False
+        return bias == "SHORT", True
+
+    def _risk_entry_gate(self, market: str, symbol: str, side: str = "LONG",
+                         strategy_id: int = 1) -> tuple:
+        """Apply rules 1, 2, 4, 5 before opening CRYPTO/FUTURES. BIST passes."""
+        mkt = str(market or "").upper()
+        if mkt not in ("CRYPTO", "FUTURES"):
+            return True, "OK"
+        side_u = str(side or "LONG").upper()
+        sid = int(strategy_id or 1)
+
+        # Rule 1: root-symbol cooldown + single open position per root.
+        blocked, why = self._cooldown_block(mkt, symbol)
+        if blocked:
+            log.debug(f"{symbol}: risk filtresi [cooldown/acik kok] - {why}")
+            return False, why
+
+        # Rule 2: Futures circuit breaker (rolling 24h STOP_LOSS window).
+        if mkt == "FUTURES" and self._update_circuit_breaker_state():
+            log.debug(f"{symbol}: risk filtresi [circuit breaker] - son "
+                      f"{self.circuit_breaker_window_hours:g}s FUTURES STOP_LOSS "
+                      f">= {self.circuit_breaker_max_stops}")
+            return False, "circuit_breaker"
+
+        # Rule 4: 4H HTF bias for SALMA-TRF-1H (strategy 1) entries.
+        if sid == 1 and self.htf_confirm_enabled:
+            bias = self._htf_bias(mkt, symbol, self.htf_timeframe,
+                                  ttl_minutes=self.htf_cache_minutes)
+            if bias is None:
+                log.debug(f"{symbol}: risk filtresi [4H HTF] - veri alinamadi, giris yok")
+                return False, "htf_data_unavailable"
+            if side_u == "LONG" and bias != "LONG":
+                log.debug(f"{symbol}: risk filtresi [4H HTF] - LONG icin 4H yon {bias}, giris yok")
+                return False, f"htf_bias_{bias}"
+            if side_u == "SHORT" and bias != "SHORT":
+                log.debug(f"{symbol}: risk filtresi [4H HTF] - SHORT icin 4H yon {bias}, giris yok")
+                return False, f"htf_bias_{bias}"
+
+        # Rule 5: BTC 4H macro shield for altcoin Futures LONG entries.
+        if (mkt == "FUTURES" and side_u == "LONG" and self.btc_macro_shield_enabled
+                and self._root_symbol(symbol) != self._root_symbol(self.btc_macro_symbol)):
+            bearish, _available = self._btc_macro_bearish()
+            if bearish:
+                log.debug(f"{symbol}: risk filtresi [BTC 4H makro kalkan] - "
+                          f"{self.btc_macro_symbol} 4H dususte, altcoin FUTURES LONG engellendi")
+                return False, "btc_macro_bearish"
+
+        return True, "OK"
+
     def check_entry_signal(self, latest, prev, df) -> tuple:
         """Entry logic — 3 clear rules (works for all Binance Spot pairs).
 
@@ -395,7 +645,7 @@ class LiveEngine:
             tp_target_usd=getattr(pos, "tp_target_usd", 2.0),
             breakeven_locked=getattr(pos, "breakeven_locked", 0),
             stop_loss=getattr(pos, "stop_loss", 0) or 0,
-            risk_rules=self.strategy_cfg.get("risk_rules", {}),
+            risk_rules=self.risk_rules,
             direction=getattr(pos, "side", "LONG") or "LONG",
             leverage=getattr(pos, "leverage", 1) or 1,
             margin_usd=getattr(pos, "margin_usd", 0.0) or 0.0,
@@ -450,7 +700,7 @@ class LiveEngine:
             is_gap, actual, target = detect_stop_slippage(
                 market, pos.entry_price, price,
                 getattr(pos, "side", "LONG") or "LONG",
-                self.strategy_cfg.get("risk_rules", {}),
+                self.risk_rules,
             )
             if is_gap:
                 reason = f"STOP_LOSS | GAP: -%{actual:.2f}"
@@ -582,6 +832,10 @@ class LiveEngine:
                     if not ok:
                         log.debug(f"{symbol} [S{sid}] acilamaz: {reason}")
                         continue
+                    allowed, why = self._risk_entry_gate(
+                        market, symbol, sig.get("direction", "LONG"), sid)
+                    if not allowed:
+                        continue
                     self.candidates.append({
                         "market": market, "symbol": symbol, "price": price,
                         "qty": qty, "score": score, "signal_type": sig["signal_type"],
@@ -636,6 +890,10 @@ class LiveEngine:
                     if not sig:
                         continue
                     if market == "CRYPTO" and sig["direction"] != "LONG":
+                        continue
+                    allowed, why = self._risk_entry_gate(
+                        market, symbol, sig.get("direction", "LONG"), 4)
+                    if not allowed:
                         continue
                     price = float(sig["entry"])
                     score = self.calculate_signal_score(ind4.iloc[-1], ind4.iloc[-2], ind4)
@@ -747,6 +1005,9 @@ class LiveEngine:
             if not self._confirm_entry_tf("FUTURES", symbol, side, 1):
                 log.debug(f"{symbol}: 5m HA Salma+TRF hizalanmadi, futures giris yok")
                 return
+            allowed, why = self._risk_entry_gate("FUTURES", symbol, side, 1)
+            if not allowed:
+                return
             open_cnt = len(pm.get_open_positions("FUTURES"))
             max_pos = self.markets_cfg.get("FUTURES", {}).get("max_positions", 2)
             if open_cnt >= max_pos:
@@ -794,6 +1055,9 @@ class LiveEngine:
         if not self._confirm_entry_tf(market, symbol, "LONG", 1):
             log.debug(f"{symbol}: 5m HA Salma+TRF hizalanmadi, {market} giris yok")
             return
+        allowed, why = self._risk_entry_gate(market, symbol, "LONG", 1)
+        if not allowed:
+            return
 
         # Position slots / affordability only affect execution, not radar detection
         open_cnt = len(pm.get_open_positions(market))
@@ -839,6 +1103,7 @@ class LiveEngine:
         self.watch_rows = []
         self.candidates = []
         self.entry_signal_syms = set()
+        self._update_circuit_breaker_state()
         log.info("=== TAM PYASA TARAMASI BAŞLADI ===")
 
         # 1. CRYPTO (7/24) — Binance Spot evreni (hacme göre en likit 100 parite)
@@ -951,6 +1216,10 @@ class LiveEngine:
                     continue
                 sid = int(c.get("strategy_id", 1) or 1)
                 sname = c.get("strategy_name") or strategies.strategy_name(self.cfg, sid)
+                allowed, why = self._risk_entry_gate(
+                    market, c["symbol"], c.get("direction", "LONG"), sid)
+                if not allowed:
+                    continue
                 if not self.passes_score(c.get("score"), sid):
                     continue
                 if self.strategy_slots_left(sid, market) <= 0:
@@ -1099,6 +1368,7 @@ class LiveEngine:
             except Exception as e:
                 log.debug(f"{pos.symbol} pozisyon kontrol hatası: {e}")
                 continue
+        self._update_circuit_breaker_state()
 
     def run_forever(self):
         threading.Thread(target=self.telegram_listener, daemon=True).start()
