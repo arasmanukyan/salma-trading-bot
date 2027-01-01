@@ -173,13 +173,38 @@ class LiveEngine:
             lines.append(f"- [{p.market}] <b>{p.symbol}</b> | Adet: {p.quantity:.4f} | Giriş: {fmt_price(p.entry_price)}")
         return "\n".join(lines)
 
+    def _bist_holidays(self) -> set:
+        return {str(h).strip() for h in (self.cfg.get("bist_holidays") or []) if h}
+
+    def is_bist_holiday(self, day=None) -> bool:
+        """True when the Istanbul date is in config.bist_holidays."""
+        d = day or datetime.now(timezone(timedelta(hours=3))).date()
+        ds = d.strftime("%Y-%m-%d") if hasattr(d, "strftime") else str(d)
+        return ds in self._bist_holidays()
+
+    @staticmethod
+    def _candle_is_today(ts, today=None) -> bool:
+        """Check that a candle timestamp belongs to today (Istanbul time)."""
+        if ts is None:
+            return False
+        today = today or datetime.now(timezone(timedelta(hours=3))).date()
+        try:
+            d = ts.date() if hasattr(ts, "date") else pd.Timestamp(ts).date()
+            return d == today
+        except Exception:
+            return False
+
     def is_market_open(self, market: str) -> bool:
-        """Check if market is open for trading (weekend protection for BIST)"""
+        """Check if market is open for trading (weekend/holiday protection for BIST)"""
         now = datetime.now(timezone(timedelta(hours=3)))  # Istanbul time
         weekday = now.weekday()  # 0=Monday, 6=Sunday
 
         market_cfg = self.markets_cfg.get(market, {})
         trading_days = market_cfg.get("trading_hours", {}).get("days", [0,1,2,3,4])
+
+        if market == "BIST" and self.is_bist_holiday(now.date()):
+            log.debug(f"BIST resmi tatil ({now.strftime('%Y-%m-%d')}) - tarama/islem atlandi")
+            return False
 
         if weekday not in trading_days:
             return False
@@ -804,6 +829,10 @@ class LiveEngine:
                 # Gunluk stratejide kapanmamis canli mum yerine son kapanmis gunluk mumu kullan
                 if len(df) < 62:
                     continue
+                # Stale-candle protection: daily BIST data must include today's candle.
+                if market == "BIST" and not self._candle_is_today(df.index[-1]):
+                    log.debug(f"BIST {symbol}: gunluk son mum bugüne ait değil - giris atlandi")
+                    continue
                 latest = df.iloc[-2]
                 prev = df.iloc[-3]
                 price = float(df.iloc[-1].get("close", 0) or latest.get("close", 0) or 0)  # canli giris fiyati
@@ -937,6 +966,7 @@ class LiveEngine:
 
     def check_stop_loss_and_signals(self, market: str, symbol: str, df: pd.DataFrame):
         pm = self.bot.portfolio
+        raw_last_ts = df.index[-1] if (df is not None and len(df) > 0) else None
         # Exclude the still-forming (unclosed) last candle; use only closed bars.
         if len(df) > 1:
             df = df.iloc[:-1]
@@ -1034,8 +1064,13 @@ class LiveEngine:
             })
             return
 
-        # Weekend protection for BIST
+        # Weekend / official-holiday protection for BIST
         if market == "BIST" and not self.is_market_open("BIST"):
+            return
+        # Stale-candle protection: BIST must not open on data whose last candle
+        # is not from today (Istanbul), e.g. exchange closed or feed stale.
+        if market == "BIST" and not self._candle_is_today(raw_last_ts):
+            log.debug(f"BIST {symbol}: son mum bugüne ait değil - giriş atlandı")
             return
 
         # Evaluate the 3-rule entry signal. The raw signal is recorded for the
@@ -1182,7 +1217,7 @@ class LiveEngine:
             except Exception as e:
                 log.error(f"BIST tarama hatasi: {e}")
         else:
-            log.info("BIST: Hafta sonu - tarama atlandı (sadece Kripto 7/24)")
+            log.info("BIST: Hafta sonu/resmi tatil - tarama atlandı (sadece Kripto/Futures 7/24)")
 
         # 3. Multi-strategy passes: daily swing / IBS (2,3) and PO3 (4).
         try:
